@@ -84,7 +84,7 @@ def vector_normalize(v):
     return v[0] / length, v[1] / length, v[2] / length
 
 
-def compute_edges(triangles, feature_angle_deg):
+def compute_edges(triangles, feature_angle_deg, max_edges=0):
     if feature_angle_deg is None:
         return [(tri[i], tri[(i + 1) % 3]) for tri in triangles for i in range(3)]
 
@@ -108,6 +108,12 @@ def compute_edges(triangles, feature_angle_deg):
                     sharp = True
         if sharp:
             edges.append((key[0], key[1]))
+    if max_edges > 0 and len(edges) > max_edges:
+        def length(edge):
+            a, b = edge
+            return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+        edges.sort(key=length, reverse=True)
+        edges = edges[:max_edges]
     return edges
 
 
@@ -181,7 +187,8 @@ def render_outline(triangles, size, frame_count, tilt, stars, supersample, thres
     return frames
 
 
-def render_wireframe(edges, size, frame_count, tilt, stars, supersample, dots):
+def render_wireframe(triangles, edges, size, frame_count, tilt, stars, supersample,
+                     dots, color, axis, oscillation_deg, line_width):
     points = [p for edge in edges for p in edge]
     mins = [min(p[i] for p in points) for i in range(3)]
     maxs = [max(p[i] for p in points) for i in range(3)]
@@ -190,27 +197,39 @@ def render_wireframe(edges, size, frame_count, tilt, stars, supersample, dots):
     canvas_size = size * supersample
     scale = canvas_size * 0.72 / extent
     center_px = canvas_size / 2
+    stroke = max(1, int(round(line_width * supersample)))
     rng = random.Random(20261211)
+    star_color = tuple(int(c * 0.35) for c in color)
     star_points = [(rng.randrange(canvas_size), rng.randrange(canvas_size),
-                    rng.randrange(70, 150)) for _ in range(12)] if stars else []
+                    star_color) for _ in range(12)] if stars else []
 
     frames = []
     for frame in range(frame_count):
-        yaw = 2 * math.pi * frame / frame_count
+        if axis == "y-osc":
+            amplitude = math.radians(oscillation_deg)
+            half = frame_count / 2
+            step = 2 * amplitude / half if half > 0 else 0
+            if frame <= half:
+                yaw = -amplitude + step * frame
+            else:
+                yaw = amplitude - step * (frame - half)
+        else:
+            yaw = 2 * math.pi * frame / frame_count
         image = Image.new("RGB", (canvas_size, canvas_size), (0, 0, 0))
         draw = ImageDraw.Draw(image)
-        for sx, sy, value in star_points:
-            draw.point((sx, sy), fill=(value, value, value))
+        for sx, sy, sc in star_points:
+            draw.point((sx, sy), fill=sc)
+
         for a, b in edges:
             pa = project(a, center, yaw, tilt, scale, center_px)
             pb = project(b, center, yaw, tilt, scale, center_px)
-            draw.line([pa, pb], fill=(235, 235, 235),
-                      width=max(1, supersample // 2))
+            draw.line([pa, pb], fill=color,
+                      width=stroke)
             if dots:
                 radius = max(1, supersample // 2)
                 for px, py in (pa, pb):
                     draw.ellipse([px - radius, py - radius,
-                                  px + radius, py + radius], fill=(255, 255, 255))
+                                  px + radius, py + radius], fill=color)
         frames.append(image.resize((size, size), Image.LANCZOS))
     return frames
 
@@ -266,6 +285,10 @@ def main():
     parser.add_argument("--gif-duration", type=int, default=100)
     parser.add_argument("--threshold", type=int, default=25)
     parser.add_argument("--feature-angle", type=float, default=25.0)
+    parser.add_argument("--max-edges", type=int, default=0,
+                        help="keep only the N longest feature edges (0 = all)")
+    parser.add_argument("--line-width", type=float, default=1.0,
+                        help="wireframe line width in output pixels")
     parser.add_argument("--all-edges", action="store_true")
     parser.add_argument("--dots", action="store_true")
     parser.add_argument("--assets-bin")
@@ -287,11 +310,13 @@ def main():
                                 parse_color(args.outline_color))
     else:
         feature_angle = None if args.all_edges else args.feature_angle
-        edges = compute_edges(triangles, feature_angle)
+        edges = compute_edges(triangles, feature_angle, args.max_edges)
         print("Edges:", len(edges))
-        frames = render_wireframe(edges, args.size, args.frames,
+        frames = render_wireframe(triangles, edges, args.size, args.frames,
                                   math.radians(args.tilt), args.stars,
-                                  args.supersample, args.dots)
+                                  args.supersample, args.dots,
+                                  parse_color(args.color), args.axis,
+                                  args.oscillation_deg, args.line_width)
 
     for i, frame in enumerate(frames):
         frame.save(os.path.join(args.out, "astro_%d.png" % i))

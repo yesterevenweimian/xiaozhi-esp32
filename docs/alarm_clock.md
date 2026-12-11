@@ -42,11 +42,12 @@
   重新生成 `clock_assets.bin` 并更新偏移表即可；不需要 GIF。
 * 若想用 GIF，需要把 GIF 拆成 10 帧同样尺寸的图片再按上面的流程替换。
 * STL 模型可直接用 `scripts/stl_to_astro_frames.py` 生成动画：
-  `python scripts/stl_to_astro_frames.py model.stl --out out/model --stars --axis y-osc --oscillation-deg 40 --style solid --color ff0000`
+  `python scripts/stl_to_astro_frames.py model.stl --out out/model --stars --axis y-osc --oscillation-deg 40 --style hybrid --color e00000 --outline-color ffffff`
   默认白线轮廓 + 少量星点；加 `--assets-bin main/clock/clock_assets.bin`
   会直接替换 `ASTRO_0..9`（原文件自动备份为 `.bak`）。
   `--axis y-osc` 为 ±N° 来回摆动，`--axis z` 为绕屏幕法线自转，
-  `--axis y` 为绕竖直轴转一圈；`--style solid` 为实心剪影。
+  `--axis y` 为绕竖直轴转一圈；`--style solid` 为实心剪影，
+  `--style hybrid` 为实心 + 细轮廓。
 
 ## 天气数据
 

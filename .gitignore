@@ -16,5 +16,7 @@ main/mmap_generate_emoji.h
 .cache
 *.pyc
 *.bin
+*.bin.bak
 mmap_generate_*.h
 .clangd
+backup/
