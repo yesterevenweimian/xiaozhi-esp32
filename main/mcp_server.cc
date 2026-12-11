@@ -7,6 +7,7 @@
 #include <esp_log.h>
 #include <esp_app_desc.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <esp_pthread.h>
 
@@ -15,6 +16,7 @@
 #include "oled_display.h"
 #include "board.h"
 #include "settings.h"
+#include "assets/lang_config.h"
 #include "lvgl_theme.h"
 #include "lvgl_display.h"
 
@@ -51,6 +53,122 @@ void McpServer::AddCommonTools() {
         [&board](const PropertyList& properties) -> ReturnValue {
             return board.GetDeviceStatusJson();
         });
+
+#if CONFIG_USE_ALARM
+    // Alarm clock tools. Ported from XuSenfeng/xiaozhi-alarm-2_0_5.
+    AddTool("self.get_device_time",
+        "获取当前设备的本地日期和时间，在设置闹钟前必须先用它确认当前时间。\n"
+        "Get the current local date and time of the device. Always call it before creating an alarm.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            time_t now = time(nullptr);
+            struct tm tm_buf = {};
+            localtime_r(&now, &tm_buf);
+
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddNumberToObject(root, "year", tm_buf.tm_year + 1900);
+            cJSON_AddNumberToObject(root, "month", tm_buf.tm_mon + 1);
+            cJSON_AddNumberToObject(root, "day", tm_buf.tm_mday);
+            cJSON_AddNumberToObject(root, "hour", tm_buf.tm_hour);
+            cJSON_AddNumberToObject(root, "minute", tm_buf.tm_min);
+            cJSON_AddNumberToObject(root, "second", tm_buf.tm_sec);
+            cJSON_AddNumberToObject(root, "weekday", tm_buf.tm_wday);
+            cJSON_AddNumberToObject(root, "timestamp", (double)now);
+
+            char* json_str = cJSON_PrintUnformatted(root);
+            std::string json = json_str != nullptr ? std::string(json_str) : "{}";
+            cJSON_free(json_str);
+            cJSON_Delete(root);
+            ESP_LOGI(TAG, "Current device time: %s", json.c_str());
+            return json;
+        });
+
+    AddTool("self.alarm_clock",
+        "设置一个一次性闹钟，到点时设备会响铃并显示 message。参数使用设备本地时间，"
+        "请先调用 self.get_device_time 获取当前时间再计算未来的时间；已经过去的时间会被拒绝。\n"
+        "Set a one-shot alarm using the device local time. Call self.get_device_time first.",
+        PropertyList({
+            Property("year", kPropertyTypeInteger, 2025, 2100),
+            Property("month", kPropertyTypeInteger, 1, 12),
+            Property("day", kPropertyTypeInteger, 1, 31),
+            Property("hour", kPropertyTypeInteger, 0, 23),
+            Property("minute", kPropertyTypeInteger, 0, 59),
+            Property("second", kPropertyTypeInteger, 0, 59),
+            Property("message", kPropertyTypeString),
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            auto& app = Application::GetInstance();
+
+            struct tm tm_time = {};
+            tm_time.tm_year = properties["year"].value<int>() - 1900;
+            tm_time.tm_mon = properties["month"].value<int>() - 1;
+            tm_time.tm_mday = properties["day"].value<int>();
+            tm_time.tm_hour = properties["hour"].value<int>();
+            tm_time.tm_min = properties["minute"].value<int>();
+            tm_time.tm_sec = properties["second"].value<int>();
+            tm_time.tm_isdst = -1;
+
+            time_t trigger_time = mktime(&tm_time);
+            if (trigger_time == (time_t)-1) {
+                return std::string("错误：无法解析闹钟时间 / Invalid alarm time");
+            }
+            if (trigger_time <= time(nullptr) + 1) {
+                return std::string(
+                    "错误：闹钟时间已经过去，请先用 self.get_device_time 获取当前时间后重新设置。"
+                    " / The alarm time is in the past, read the current time first.");
+            }
+
+            std::string message = properties["message"].value<std::string>();
+            if (message.empty()) {
+                message = Lang::Strings::ALARM;
+            }
+            app.AddAlarm(trigger_time, message);
+
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddNumberToObject(root, "trigger_time", (double)trigger_time);
+            cJSON_AddStringToObject(root, "message", message.c_str());
+            char* json_str = cJSON_PrintUnformatted(root);
+            std::string json = json_str != nullptr ? std::string(json_str) : "{}";
+            cJSON_free(json_str);
+            cJSON_Delete(root);
+            ESP_LOGI(TAG, "Alarm scheduled: %s", json.c_str());
+            return json;
+        });
+
+    AddTool("self.alarm_clock.list",
+        "列出设备上所有尚未触发的闹钟。\nList all pending alarms on the device.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            auto& app = Application::GetInstance();
+            cJSON* root = cJSON_CreateArray();
+            for (const auto& alarm : app.GetAlarms()) {
+                struct tm tm_buf = {};
+                localtime_r(&alarm.first, &tm_buf);
+                char buffer[64];
+                snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d %02d:%02d:%02d",
+                         tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+                         tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddNumberToObject(item, "trigger_time", (double)alarm.first);
+                cJSON_AddStringToObject(item, "local_time", buffer);
+                cJSON_AddStringToObject(item, "message", alarm.second.c_str());
+                cJSON_AddItemToArray(root, item);
+            }
+            char* json_str = cJSON_PrintUnformatted(root);
+            std::string json = json_str != nullptr ? std::string(json_str) : "[]";
+            cJSON_free(json_str);
+            cJSON_Delete(root);
+            return json;
+        });
+
+    AddTool("self.alarm_clock.cancel",
+        "取消设备上所有尚未触发的闹钟。\nCancel all pending alarms on the device.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            Application::GetInstance().CancelAllAlarms();
+            return true;
+        });
+#endif
 
     AddTool("self.audio_speaker.set_volume", 
         "Set the volume of the audio speaker. If the current volume is unknown, you must call `self.get_device_status` tool first and then call this tool.",

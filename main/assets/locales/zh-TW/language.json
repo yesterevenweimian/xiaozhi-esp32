@@ -3,6 +3,7 @@
         "type": "zh-TW"
     },
     "strings": {
+        "ALARM": "鬧鐘",
         "WARNING": "警告",
         "INFO": "資訊",
         "ERROR": "錯誤",
@@ -54,6 +55,13 @@
         "CONNECTION_SUCCESSFUL": "連線成功",
         "FLIGHT_MODE_OFF": "飛航模式已關閉",
         "FLIGHT_MODE_ON": "飛航模式已開啟",
-        "MODEM_INIT_ERROR": "模組初始化失敗"
+        "MODEM_INIT_ERROR": "模組初始化失敗",
+        "WEEKDAY_SUNDAY": "星期日",
+        "WEEKDAY_MONDAY": "星期一",
+        "WEEKDAY_TUESDAY": "星期二",
+        "WEEKDAY_WEDNESDAY": "星期三",
+        "WEEKDAY_THURSDAY": "星期四",
+        "WEEKDAY_FRIDAY": "星期五",
+        "WEEKDAY_SATURDAY": "星期六"
     }
 }

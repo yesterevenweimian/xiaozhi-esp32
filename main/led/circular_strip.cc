@@ -233,6 +233,11 @@ void CircularStrip::OnStateChanged() {
             Blink(color, 100);
             break;
         }
+        case kDeviceStateAlarm: {
+            StripColor color = { default_brightness_, low_brightness_, low_brightness_ };
+            Blink(color, 200);
+            break;
+        }
         case kDeviceStateActivating: {
             StripColor color = { low_brightness_, default_brightness_, low_brightness_ };
             Blink(color, 500);

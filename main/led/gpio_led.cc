@@ -243,6 +243,10 @@ void GpioLed::OnStateChanged() {
             SetBrightness(UPGRADING_BRIGHTNESS);
             StartContinuousBlink(100);
             break;
+        case kDeviceStateAlarm:
+            SetBrightness(HIGH_BRIGHTNESS);
+            StartContinuousBlink(100);
+            break;
         case kDeviceStateActivating:
             SetBrightness(ACTIVATING_BRIGHTNESS);
             StartContinuousBlink(500);

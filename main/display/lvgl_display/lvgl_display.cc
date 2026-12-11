@@ -133,7 +133,9 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     }
 
     // Update time
-    if (app.GetDeviceState() == kDeviceStateIdle) {
+    // While the idle clock screen is visible the big clock already shows the
+    // time, keep the status bar on "Standby" instead of duplicating it.
+    if (app.GetDeviceState() == kDeviceStateIdle && !IsClockMode()) {
         if (last_status_update_time_ + std::chrono::seconds(10) < std::chrono::system_clock::now()) {
             // Set status to clock "HH:MM"
             time_t now = time(NULL);

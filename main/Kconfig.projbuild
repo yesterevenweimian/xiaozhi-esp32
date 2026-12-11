@@ -968,4 +968,22 @@ menu "TAIJIPAI_S3_CONFIG"
         启动双声道
 endmenu
 
+menu "Xiaozhi Alarm"
+    config USE_ALARM
+        bool "Enable alarm clock"
+        default y
+        help
+            Enable the voice-controlled alarm clock (MCP tools `self.get_device_time`
+            and `self.alarm_clock`). Alarms are stored in NVS and survive reboots.
+
+    config ALARM_RING_MAX_SECONDS
+        int "Stop ringing automatically after (seconds)"
+        range 0 3600
+        default 0
+        depends on USE_ALARM
+        help
+            Automatically stop an unattended alarm after this many seconds.
+            0 means the alarm keeps ringing until it is dismissed.
+endmenu
+
 endmenu

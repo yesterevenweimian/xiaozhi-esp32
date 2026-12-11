@@ -3,6 +3,7 @@
         "type": "zh-CN"
     },
     "strings": {
+        "ALARM": "闹钟",
         "WARNING": "警告",
         "INFO": "信息",
         "ERROR": "错误",
@@ -54,6 +55,13 @@
         "HELLO_MY_FRIEND": "你好，我的朋友！",
         "CONNECTION_SUCCESSFUL": "连接成功",
         "FLIGHT_MODE_OFF": "飞行模式已关闭",
-        "FLIGHT_MODE_ON": "飞行模式已开启"
+        "FLIGHT_MODE_ON": "飞行模式已开启",
+        "WEEKDAY_SUNDAY": "星期日",
+        "WEEKDAY_MONDAY": "星期一",
+        "WEEKDAY_TUESDAY": "星期二",
+        "WEEKDAY_WEDNESDAY": "星期三",
+        "WEEKDAY_THURSDAY": "星期四",
+        "WEEKDAY_FRIDAY": "星期五",
+        "WEEKDAY_SATURDAY": "星期六"
     }
 }

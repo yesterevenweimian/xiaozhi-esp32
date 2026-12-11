@@ -40,6 +40,14 @@ public:
     virtual Theme* GetTheme() { return current_theme_; }
     virtual void UpdateStatusBar(bool update_all = false);
     virtual void SetPowerSaveMode(bool on);
+    /**
+     * Idle clock screen. Displays that support it show a full screen clock when
+     * the assistant is idle and hide it as soon as the assistant wakes up.
+     */
+    virtual void SetClockMode(bool on) {}
+    virtual bool IsClockMode() const { return false; }
+    /** Refresh the idle clock, called once per second by the main loop. */
+    virtual void UpdateClock() {}
     virtual void SetupUI() { 
         setup_ui_called_ = true;
     }

@@ -156,6 +156,10 @@ void SingleLed::OnStateChanged() {
             SetColor(0, DEFAULT_BRIGHTNESS, 0);
             StartContinuousBlink(100);
             break;
+        case kDeviceStateAlarm:
+            SetColor(HIGH_BRIGHTNESS, 0, 0);
+            StartContinuousBlink(200);
+            break;
         case kDeviceStateActivating:
             SetColor(0, DEFAULT_BRIGHTNESS, 0);
             StartContinuousBlink(500);
