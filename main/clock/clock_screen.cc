@@ -156,7 +156,8 @@ void ClockScreen::Create(lv_obj_t* parent, int width, int height, const lv_font_
     }
     font_ = font;
     BuildUi(parent, width, height);
-    astronaut_timer_ = lv_timer_create(AstronautTimer, 37, this);
+    // 10 frames at 100 ms: slower oscillation for the STL emblem.
+    astronaut_timer_ = lv_timer_create(AstronautTimer, 100, this);
     SetVisible(false);
 }
 
