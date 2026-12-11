@@ -5,6 +5,7 @@
 #include "assets/lang_config.h"
 #include "application.h"
 #include "clock_screen.h"
+#include "a3d_startup.h"
 
 #include <vector>
 #include <algorithm>
@@ -386,6 +387,11 @@ void LcdDisplay::InitializeClockScreen() {
 void LcdDisplay::SetClockMode(bool on) {
     if (clock_screen_ == nullptr || clock_mode_ == on) {
         return;
+    }
+    // The clock face replaces the startup screen, so stop rendering 3D frames
+    // as soon as the device goes idle.
+    if (on && A3dStartup::GetInstance().running()) {
+        A3dStartup::GetInstance().Stop();
     }
     DisplayLockGuard lock(this);
     clock_mode_ = on;
@@ -918,6 +924,12 @@ void LcdDisplay::SetupUI() {
     lv_obj_center(emoji_image_);
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
+    // Startup screen: the a3d fox animation replaces the static AI logo.
+    if (A3dStartup::GetInstance().Start(
+            emoji_box_, lv_color_to_u16(lvgl_theme->background_color()))) {
+        lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* Middle layer: preview_image_ - centered display */
     preview_image_ = lv_image_create(screen);
     lv_obj_set_size(preview_image_, width_ / 2, height_ / 2);
@@ -1149,6 +1161,23 @@ void LcdDisplay::SetEmotion(const char* emotion) {
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetEmotion('%s') called before SetupUI() - emotion will not be displayed!", emotion);
     }
+
+    // The startup screen is the a3d animation, not the static AI logo. Keep it
+    // running for "microchip_ai" and tear it down for any other emotion.
+    if (emoji_label_ != nullptr) {
+        if (emotion != nullptr && strcmp(emotion, "microchip_ai") == 0) {
+            if (A3dStartup::GetInstance().Start(
+                    emoji_box_,
+                    lv_color_to_u16(static_cast<LvglTheme*>(current_theme_)
+                                        ->background_color()))) {
+                lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+            }
+        } else if (A3dStartup::GetInstance().running()) {
+            A3dStartup::GetInstance().Stop();
+            lv_obj_remove_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     if (emoji_image_ == nullptr) {
         if (setup_ui_called_) {
             ESP_LOGW(TAG, "SetEmotion('%s') failed: emoji_image_ is nullptr (SetupUI() was called but emoji image not created)", emotion);

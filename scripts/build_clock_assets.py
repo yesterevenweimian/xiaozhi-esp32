@@ -33,21 +33,30 @@ import struct
 
 from PIL import Image
 
-# (name, width, height) in ClockImage enum order.
-ASSETS = []
-for i in range(10):
-    ASSETS.append(("W36_%d" % i, 36, 60))
-for i in range(10):
-    ASSETS.append(("O36_%d" % i, 36, 60))
-for i in range(10):
-    ASSETS.append(("W18_%d" % i, 18, 30))
-for code in (0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 14, 15, 16, 18, 19, 20,
-             29, 30, 31, 53, 99):
-    ASSETS.append(("WX_T%d" % code, 60, 60))
-for i in range(10):
-    ASSETS.append(("ASTRO_%d" % i, 70, 70))
-ASSETS.append(("TEMP_ICON", 24, 24))
-ASSETS.append(("HUM_ICON", 24, 24))
+# Astronaut animation edge length in pixels (each frame is square).
+ASTRO_SIZE = 90
+
+
+def asset_list(astro_size=ASTRO_SIZE):
+    """(name, width, height) in ClockImage enum order."""
+    assets = []
+    for i in range(10):
+        assets.append(("W36_%d" % i, 36, 60))
+    for i in range(10):
+        assets.append(("O36_%d" % i, 36, 60))
+    for i in range(10):
+        assets.append(("W18_%d" % i, 18, 30))
+    for code in (0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 14, 15, 16, 18, 19, 20,
+                 29, 30, 31, 53, 99):
+        assets.append(("WX_T%d" % code, 60, 60))
+    for i in range(10):
+        assets.append(("ASTRO_%d" % i, astro_size, astro_size))
+    assets.append(("TEMP_ICON", 24, 24))
+    assets.append(("HUM_ICON", 24, 24))
+    return assets
+
+
+ASSETS = asset_list()
 
 CC_TEMPLATE = """#include "clock_assets.h"
 
@@ -135,26 +144,37 @@ def find_image(directory, name):
     return None
 
 
-def extract(bin_path, out_dir):
+def extract(bin_path, out_dir, cc_path=None):
     os.makedirs(out_dir, exist_ok=True)
     raw = open(bin_path, "rb").read()
-    offset = 0
-    for name, width, height in ASSETS:
-        size = width * height * 2
+    if cc_path:
+        entries = parse_cc(cc_path)
+    else:
+        entries = [(name, width, height, offset, width * height * 2)
+                   for offset, (name, width, height)
+                   in enumerate_assets(ASSETS)]
+    for name, width, height, offset, size in entries:
         if offset + size > len(raw):
             raise SystemExit("blob too short at %s" % name)
         decode_rgb565(raw[offset:offset + size], width, height).save(
             os.path.join(out_dir, name + ".png"))
-        offset += size
-    if offset != len(raw):
-        print("warning: %d trailing bytes ignored" % (len(raw) - offset))
-    print("Extracted %d images to %s" % (len(ASSETS), out_dir))
+    end = max(offset + size for _, _, _, offset, size in entries)
+    if end != len(raw):
+        print("warning: %d trailing bytes ignored" % (len(raw) - end))
+    print("Extracted %d images to %s" % (len(entries), out_dir))
 
 
-def build(images_dir, out_bin, out_cc):
+def enumerate_assets(assets):
+    offset = 0
+    for name, width, height in assets:
+        yield offset, (name, width, height)
+        offset += width * height * 2
+
+
+def build(images_dir, out_bin, out_cc, astro_size=ASTRO_SIZE):
     blob = bytearray()
     table_lines = []
-    for name, width, height in ASSETS:
+    for name, width, height in asset_list(astro_size):
         path = find_image(images_dir, name)
         if path is None:
             raise SystemExit("missing image for %s in %s" % (name, images_dir))
@@ -246,22 +266,26 @@ def main():
                         help="regenerate the offset table in this .cc file")
     parser.add_argument("--check", metavar="BIN",
                         help="compare the rebuilt blob with BIN")
+    parser.add_argument("--astro-size", type=int, default=ASTRO_SIZE,
+                        help="astronaut frame edge length in pixels "
+                             "(default %d)" % ASTRO_SIZE)
     parser.add_argument("--list", action="store_true",
                         help="print the asset order and sizes")
     args = parser.parse_args()
 
     if args.list:
         offset = 0
-        for name, width, height in ASSETS:
+        assets = asset_list(args.astro_size)
+        for name, width, height in assets:
             size = width * height * 2
             print("%-10s %3dx%-3d offset=%7d size=%6d" % (name, width, height,
                                                           offset, size))
             offset += size
-        print("total=%d bytes, %d images" % (offset, len(ASSETS)))
+        print("total=%d bytes, %d images" % (offset, len(assets)))
         return
 
     if args.extract:
-        extract(args.bin, args.extract)
+        extract(args.bin, args.extract, args.cc)
         return
 
     if not args.images:
@@ -270,7 +294,7 @@ def main():
     if args.cc:
         blob = build_from_cc(args.cc, args.images, args.out_bin)
     else:
-        blob = build(args.images, args.out_bin, args.out_cc)
+        blob = build(args.images, args.out_bin, args.out_cc, args.astro_size)
 
     if args.check:
         reference = open(args.check, "rb").read()

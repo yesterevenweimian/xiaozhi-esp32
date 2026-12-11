@@ -254,8 +254,8 @@ void ClockScreen::BuildUi(lv_obj_t* parent, int width, int height) {
     StyleLabel(humidity_value_, kSmallFont, lv_color_white());
     lv_label_set_text(humidity_value_, "--");
 
-    // Astronaut animation, 70x70 bottom center.
-    astronaut_ = CreateImage(root_, AstronautFrame(0), 145, 260);
+    // Astronaut animation, 90x90 bottom center (x = 180 - 45, y = 268).
+    astronaut_ = CreateImage(root_, AstronautFrame(0), 135, 268);
     astronaut_frame_ = 0;
 
     // Battery icon rotated 90° counter-clockwise and hugging the top edge:

@@ -34,12 +34,14 @@
 
 ## 宇航员动画格式
 
-* 当前是 **10 帧逐帧动画**：每帧 70×70，RGB565（16 位、小端、无 alpha、
-  黑底不透明）。帧间隔在 `clock_screen.cc` 中设置，当前华字动画为 100 ms/帧。
+* 当前是 **10 帧逐帧动画**：每帧 90×90，RGB565（16 位、小端、无 alpha、
+  黑底不透明），位于底部中间 `(135, 268)`（屏幕 360×360，水平居中，
+  下移到贴近圆屏底部）。帧间隔在 `clock_screen.cc` 中设置，当前华字动画为
+  100 ms/帧。
 * 帧数据固化在 `main/clock/clock_assets.bin` 中，枚举、宽高、偏移在
   `main/clock/clock_assets.h` / `clock_assets.cc`。
 * `clock_assets.bin` 是 **64 张图的纯拼接**：按 `ClockImage` 枚举顺序
-  （`W36_0..9` → `O36_0..9` → `W18_0..9` → `WX_T*` → `ASTRO_0..9` →
+  （`W36_0..9` → `O36_0..9` → `W18_0..9` → `WX_T*` → `ASTRO_0..9`（90×90） →
   `TEMP_ICON` → `HUM_ICON`）依次写入 RGB565 小端像素，无文件头、无对齐
   填充，总长 355904 字节。`clock_assets.cc` 里的 `kImages` 表就是每张图的
   `offset/size`，`main/CMakeLists.txt` 用 `EMBED_FILES clock/clock_assets.bin`
