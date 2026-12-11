@@ -985,6 +985,48 @@ if(CONFIG_BOARD_TYPE_ESP_VOCAT)
     )
 endif()
 
+# Clock screen assets: clock_assets.bin is generated from clock/clock_png/*.png
+# using the offset table in clock/clock_assets.cc.  EMBED_FILES requires the
+# blob to exist at configure time, so generate it here if it is missing or
+# older than any source image.
+set(CLOCK_ASSETS_BIN "${CMAKE_CURRENT_LIST_DIR}/clock/clock_assets.bin")
+set(CLOCK_ASSETS_CC "${CMAKE_CURRENT_LIST_DIR}/clock/clock_assets.cc")
+set(CLOCK_PNG_DIR "${CMAKE_CURRENT_LIST_DIR}/clock/clock_png")
+set(CLOCK_ASSETS_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../scripts/build_clock_assets.py")
+
+idf_build_get_property(python PYTHON)
+
+file(GLOB CLOCK_PNG_FILES "${CLOCK_PNG_DIR}/*.png")
+
+set(CLOCK_ASSETS_STALE FALSE)
+if(NOT EXISTS "${CLOCK_ASSETS_BIN}")
+    set(CLOCK_ASSETS_STALE TRUE)
+else()
+    foreach(_clock_png ${CLOCK_PNG_FILES})
+        if("${_clock_png}" IS_NEWER_THAN "${CLOCK_ASSETS_BIN}")
+            set(CLOCK_ASSETS_STALE TRUE)
+            break()
+        endif()
+    endforeach()
+endif()
+
+if(CLOCK_ASSETS_STALE)
+    execute_process(
+        COMMAND "${python}" "${CLOCK_ASSETS_SCRIPT}"
+                --images "${CLOCK_PNG_DIR}"
+                --cc "${CLOCK_ASSETS_CC}"
+                --out-bin "${CLOCK_ASSETS_BIN}"
+        RESULT_VARIABLE CLOCK_ASSETS_RESULT
+        OUTPUT_VARIABLE CLOCK_ASSETS_OUTPUT
+        ERROR_VARIABLE CLOCK_ASSETS_ERROR
+    )
+    if(NOT CLOCK_ASSETS_RESULT EQUAL 0)
+        message(FATAL_ERROR "clock_assets.bin generation failed:\n"
+                            "${CLOCK_ASSETS_OUTPUT}\n${CLOCK_ASSETS_ERROR}")
+    endif()
+    message(STATUS "Generated ${CLOCK_ASSETS_BIN} from ${CLOCK_PNG_DIR}")
+endif()
+
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} clock/clock_assets.bin
                     INCLUDE_DIRS ${INCLUDE_DIRS}
@@ -1021,6 +1063,21 @@ target_compile_definitions(${COMPONENT_LIB}
                     PRIVATE BOARD_TYPE=\"${BOARD_TYPE}\" BOARD_NAME=\"${BOARD_NAME}\"
                     PRIVATE BUILTIN_TEXT_FONT=${BUILTIN_TEXT_FONT} BUILTIN_ICON_FONT=${BUILTIN_ICON_FONT}
                     )
+
+# Regenerate clock_assets.bin at build time when any source image changes,
+# so editing clock/clock_png/*.png is enough for the next `idf.py build`.
+add_custom_command(
+    OUTPUT "${CLOCK_ASSETS_BIN}"
+    COMMAND "${python}" "${CLOCK_ASSETS_SCRIPT}"
+            --images "${CLOCK_PNG_DIR}"
+            --cc "${CLOCK_ASSETS_CC}"
+            --out-bin "${CLOCK_ASSETS_BIN}"
+    DEPENDS ${CLOCK_PNG_FILES} "${CLOCK_ASSETS_CC}" "${CLOCK_ASSETS_SCRIPT}"
+    COMMENT "Generating clock_assets.bin from clock_png"
+    VERBATIM
+)
+add_custom_target(clock_assets_bin DEPENDS "${CLOCK_ASSETS_BIN}")
+add_dependencies(${COMPONENT_LIB} clock_assets_bin)
 
 # Add generation rules
 add_custom_command(

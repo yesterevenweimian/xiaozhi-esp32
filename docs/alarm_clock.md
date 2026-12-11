@@ -38,8 +38,45 @@
   黑底不透明）。帧间隔在 `clock_screen.cc` 中设置，当前华字动画为 100 ms/帧。
 * 帧数据固化在 `main/clock/clock_assets.bin` 中，枚举、宽高、偏移在
   `main/clock/clock_assets.h` / `clock_assets.cc`。
-* 替换方式：准备 `i0`～`i9` 共 10 张 70×70 的 PNG/JPG（按播放顺序），
-  重新生成 `clock_assets.bin` 并更新偏移表即可；不需要 GIF。
+* `clock_assets.bin` 是 **64 张图的纯拼接**：按 `ClockImage` 枚举顺序
+  （`W36_0..9` → `O36_0..9` → `W18_0..9` → `WX_T*` → `ASTRO_0..9` →
+  `TEMP_ICON` → `HUM_ICON`）依次写入 RGB565 小端像素，无文件头、无对齐
+  填充，总长 355904 字节。`clock_assets.cc` 里的 `kImages` 表就是每张图的
+  `offset/size`，`main/CMakeLists.txt` 用 `EMBED_FILES clock/clock_assets.bin`
+  把它编进固件（符号 `_binary_clock_assets_bin_start`）。
+* **`idf.py build` 会自动生成 `clock_assets.bin`**：`main/CMakeLists.txt` 在
+  `idf_component_register` 之前用 `execute_process` 调用
+  `scripts/build_clock_assets.py`（输入 `main/clock/clock_png/*.png`，布局取
+  `main/clock/clock_assets.cc` 的 `kImages` 表），保证 `EMBED_FILES` 在配置阶段
+  能看到该文件；同时注册了 `add_custom_command` + `clock_assets_bin` 目标，
+  只要任一 PNG 比 blob 新，构建时就会重新生成。因此改完
+  `main/clock/clock_png/` 里的图片后直接 `idf.py build` 即可，不需要手动跑脚本。
+* 也可以手动完整重建（脚本独立使用时）：
+
+  ```powershell
+  # 1. 把当前 blob 导出成可编辑的 PNG
+  python scripts\build_clock_assets.py --extract out\clock_png
+  # 2. 改图（文件名必须与枚举同名，尺寸不对会自动缩放）
+  # 3. 重新打包 blob 并重写偏移表
+  python scripts\build_clock_assets.py --images out\clock_png `
+      --out-bin main\clock\clock_assets.bin --out-cc main\clock\clock_assets.cc
+  ```
+
+  `--list` 打印顺序/偏移/大小，`--check 旧bin` 校验重建结果是否逐字节一致
+  （当前仓库已验证：导出再打包与现有 `clock_assets.bin`、`clock_assets.cc`
+  完全相同）。
+* 也可以把 `clock_assets.cc` 里的 `kImages` 表当作布局清单来打包
+  （改过偏移/尺寸/顺序后尤其有用）：
+
+  ```powershell
+  python scripts\build_clock_assets.py --images out\clock_png `
+      --cc main\clock\clock_assets.cc --out-bin main\clock\clock_assets.bin
+  ```
+
+  该模式严格按表里的 `offset/size` 落位，会校验 `size == w*h*2`、拒绝重叠、
+  对空洞补 0；像素仍来自 `out\clock_png` 里的同名图片（`.cc` 本身不含像素）。
+* 只换宇航员 10 帧时不必重建整包：用 `stl_to_astro_frames.py --assets-bin`
+  原位覆盖 `ASTRO_0..9`，偏移表不变。
 * 若想用 GIF，需要把 GIF 拆成 10 帧同样尺寸的图片再按上面的流程替换。
 * STL 模型可直接用 `scripts/stl_to_astro_frames.py` 生成动画：
   `python scripts/stl_to_astro_frames.py model.stl --out out/model --stars --axis y-osc --oscillation-deg 40 --style hybrid --color e00000 --outline-color ffffff`
