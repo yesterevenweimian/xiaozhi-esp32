@@ -47,15 +47,25 @@ private:
     void UpdateTime(int hour, int minute, int second, bool valid);
     void UpdateDate(int month, int day, int weekday, bool valid);
     void ApplyWeather(const WeatherSnapshot& weather);
-    void ApplyBannerText();
     void UpdateBattery();
+    void ResetBanner();
+    void StartBannerScroll();
+
+public:
+    // Called by the banner scroll animation.
+    void ScrollBanner(int32_t offset);
+    void FinishBannerScroll();
+
+private:
     lv_obj_t* root_ = nullptr;
 
     lv_obj_t* city_label_ = nullptr;
     lv_obj_t* aqi_badge_ = nullptr;
     lv_obj_t* aqi_label_ = nullptr;
     lv_obj_t* weather_icon_ = nullptr;
+    lv_obj_t* banner_box_ = nullptr;
     lv_obj_t* banner_label_ = nullptr;
+    lv_obj_t* banner_next_label_ = nullptr;
 
     lv_obj_t* hour_tens_ = nullptr;
     lv_obj_t* hour_ones_ = nullptr;
@@ -81,11 +91,11 @@ private:
     lv_obj_t* battery_terminal_ = nullptr;
     lv_obj_t* battery_bars_[6] = {};
     lv_obj_t* charge_bolt_ = nullptr;
-    alignas(4) uint8_t charge_bolt_buf_[6 * 13 * 4] = {};
+    alignas(4) uint8_t charge_bolt_buf_[8 * 14 * 4] = {};
     int battery_level_ = -1;
+    int battery_bar_count_ = -1;
     bool battery_charging_ = false;
     bool battery_usb_powered_ = false;
-    int battery_tick_ = 5;
 
     const lv_font_t* font_ = nullptr;
     bool visible_ = false;
@@ -100,6 +110,8 @@ private:
     int banner_index_ = 0;
     int banner_tick_ = 0;
     std::string banner_texts_[6];
+    lv_anim_t banner_anim_ = {};
+    bool banner_scrolling_ = false;
 };
 
 #endif  // CLOCK_SCREEN_H

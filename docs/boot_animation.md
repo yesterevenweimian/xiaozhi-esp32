@@ -1,73 +1,71 @@
-# 启动画面：a3d 软件渲染 3D 动画
+# 启动画面：静态“华”字 Logo
 
 启动画面（`kDeviceStateStarting` / `kDeviceStateActivating`）原本显示静态的
-`FONT_AWESOME_MICROCHIP_AI` 图标。现在替换为 **a3d** 软件光栅化器实时渲染的
-“华”字 3D 模型：模型涂成红色，绕 Y 轴持续自转；启动完毕（进入待机
-`kDeviceStateIdle`）后自动退出并切换到时钟屏。
+`FONT_AWESOME_MICROCHIP_AI` 图标。现在替换为附件 STL 离线渲染出的“华”字图片：
+红色、正对镜头、带透明背景，作为一张普通 `lv_image` 显示。
+
+之前尝试过用 a3d 软件渲染器实时渲染 3D 华字，但 ESP32-C5 无 FPU，每帧约 225 ms，
+渲染任务持续抢占 CPU，WiFi 扫描/连接明显变慢（启动到待机约 25 s）。改成静态图片后
+启动到待机降到约 17 s，且不再有渲染任务。
 
 ## 组成
 
 | 文件 | 作用 |
 | --- | --- |
-| `components/a3d/` | a3d 渲染库（header-only），从 `esp32-c5-a3d` 工程移植 |
-| `main/assets/hua3d.stl` | “华”字低模（1032 面，51 KB），`EMBED_FILES` 嵌入固件 |
-| `main/display/a3d_startup.{h,cc}` | 启动动画模块：Viewer 初始化、渲染任务、LVGL 图像发布 |
-| `main/display/lcd_display.cc` | `SetupUI()` 启动动画；`SetEmotion()` / `SetClockMode()` 停止 |
+| `main/assets/boot_logo.stl` | 源模型（二进制 STL，2066 面），仅作存档 |
+| `main/assets/boot_logo.bin` | 离线渲染结果：300×300 RGB565A8，270 KB，`EMBED_FILES` 嵌入 |
+| `scripts/stl_to_boot_logo.py` | STL → RGB565A8 渲染脚本（Pillow，离线跑一次） |
+| `main/display/lcd_display.cc` | `CreateBootLogo()` + `SetupUI()` / `SetEmotion()` 接入 |
 
 ## 工作流程
 
 ```
-SetupUI() ──Start()──> 创建 lv_image + 渲染任务
-                          │  每帧：viewer->orbit() + viewer->frame(dt)
-                          │        renderbuffer_ -> framebuffer_（持 LVGL 锁 memcpy）
-                          │        lv_image_cache_drop + lv_obj_invalidate
-                          ▼
-待机 idle ──SetClockMode(true)──> Stop()：停任务、释放 Viewer/缓冲区、删图像
-任意非 microchip_ai 表情 ──SetEmotion()──> Stop()：恢复静态图标
+SetupUI() ──CreateBootLogo()──> 在 emoji_box_（或 screen）里建 lv_image
+                                 隐藏 emoji_label_（AI 图标）
+SetEmotion("microchip_ai") ──> 显示 boot_logo_（启动阶段）
+SetEmotion(其它表情) ──> 隐藏 boot_logo_，显示对应表情
+进入待机 idle ──SetClockMode(true)──> 时钟屏覆盖全屏
 ```
 
-* 模型是 STL 静态网格：没有蒙皮、没有动画片段，所以 `skin` 耗时为 0，
-  也不调用 `selectClip()` / `setPlaying()`。
-* 红色由 `viewer->setMaterial()` 指定（STL 自带材质为空），
-  `ambient 0.45 / diffuse 0.55 / specular 0.15`，背光面仍保持红色而不是变黑。
-* 自转是**时间驱动**的：`orbit(kYawRadPerSecond * dt / 1000, 0)`，
-  帧率变化不会改变转速（当前 0.35 rad/s ≈ 20°/s，约 18 秒一圈）。
-* 渲染任务优先级 2，LVGL 任务优先级 1；每帧之间 `vTaskDelay(10)`，让 idle 任务
-  喂狗（否则会触发 `task_wdt`）。
-* 双缓冲：a3d 写入 `renderbuffer_`（PSRAM），完成后在 LVGL 锁内 `memcpy` 到
-  `framebuffer_`，避免 LVGL 读到半帧造成撕裂。
-* `framebuffer_` 通过一个 `lv_image_dsc_t`（RGB565、360×360）交给 `lv_image`，
-  每帧 `lv_image_cache_drop()` 后再 `lv_obj_invalidate()`。
-* 背景色取当前主题背景（`lv_color_to_u16(theme->background_color())`），
-  动画与 UI 无缝衔接，不出现彩色方块。
+* 启动阶段（`starting`/`activating`）显示红色华字；进入待机后时钟屏接管。
+* 唤醒后 `SetEmotion("neutral")` 隐藏 Logo，恢复聊天界面，不会重新出现。
+* 图片是 `LV_COLOR_FORMAT_RGB565A8`：RGB565 像素 + A8 透明通道，
+  LVGL 内置解码器直接引用嵌入数据，运行时零拷贝、零渲染开销。
 
-## 内存与帧率（ESP32-C5，无 FPU，单核 240 MHz）
+## 生成图片
 
-| 项 | 数值 |
+```powershell
+python scripts/stl_to_boot_logo.py main/assets/boot_logo.stl `
+    --out-bin main/assets/boot_logo.bin `
+    --out-png boot_logo.png `
+    --size 300 --yaw 0 --tilt 12 --color ff0000 --margin 0.85
+```
+
+脚本做的事：
+
+1. 读二进制/ASCII STL，取包围盒并居中、按最长边归一化；
+2. 按 `--yaw`（绕 Y）和 `--tilt`（绕 X）旋转所有顶点与法线；
+3. 按旋转后的 z 做画家算法排序（z 大者近，后画）；
+4. 逐三角形用 `ambient + diffuse * max(0, n·light)` 着色，颜色乘到红色上；
+5. 3× 超采样后缩放到目标尺寸，输出 RGB565（小端）+ A8 平面。
+
+参数含义：
+
+| 参数 | 说明 |
 | --- | --- |
-| 模型 | 474 顶点 / 1032 三角面（STL 1032 面，焊接后 474 顶点） |
-| 单帧耗时 | ~225 ms（skin 0 / bin 10 / draw 215）→ 约 4.4 fps |
-| 覆盖像素 | 约 3.5 万 / 12.96 万（27% 屏幕） |
-| tile 缓冲 | `tileHeight = 10`，内部 SRAM 约 14 KB |
-| 帧缓冲 | 2 × 360×360×2 = 518 KB（PSRAM） |
-| 动画期间内部 SRAM | 约 18–26 KB 空闲（含 WiFi/TLS 连接） |
-| 停止后内部 SRAM | 恢复到约 48 KB 空闲 |
+| `--size` | 输出边长，当前 300（屏幕 360） |
+| `--yaw` | 初始绕 Y 角度，0 为正对镜头 |
+| `--tilt` | 绕 X 俯仰角，默认 12° |
+| `--color` | 基础颜色 RRGGBB，当前 `ff0000` |
+| `--ambient/--diffuse` | 环境光/漫反射系数，决定背光面亮度 |
+| `--light` | 光照方向向量，默认 `-0.4,0.7,0.6` |
+| `--margin` | 模型占画布的比例，当前 0.85 |
 
-tile 缓冲放在**内部 SRAM**（逐像素访问），binner/解码网格放在 **PSRAM**；
-`Stop()` 会完整释放 Viewer、executor、两块帧缓冲，把内部 SRAM 还给 TLS/MQTT。
+`main/CMakeLists.txt` 在配置阶段会自动调用这个脚本：`boot_logo.bin` 缺失、或比
+`boot_logo.stl` / 脚本旧时重新生成，所以改了 STL 直接 `idf.py build` 即可。
+改了脚本参数（尺寸、颜色等）时，手动跑一次上面的命令覆盖 `boot_logo.bin`。
 
-## 调整参数
-
-在 `main/display/a3d_startup.cc` 顶部：
-
-* `kTileHeight`：内存旋钮，越小越省内部 SRAM，但 tile 数变多、调度开销上升。
-* `kTaskPriority`：渲染任务优先级，需低于 WiFi 任务、高于 LVGL 任务。
-* 相机：`viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.2f)`，
-  第三个参数是距离，越小模型越大；第一个参数是初始 yaw（0 表示正对镜头）。
-* 自转速度：`kYawRadPerSecond`（弧度/秒）。
-* 背景色：`Start(parent, background)` 的第二个参数。
-
-## 烧录验证
+## 验证
 
 ```powershell
 python "$env:IDF_PATH\tools\idf.py" build
@@ -75,23 +73,20 @@ python "$env:IDF_PATH\tools\idf.py" -p COM14 flash
 python "$env:IDF_PATH\tools\idf.py" -p COM14 monitor
 ```
 
-预期日志：
+预期日志（无 `A3dStartup`，启动明显更快）：
 
 ```
-I (2454) A3dStartup: viewer ready 360x360, 474 verts 1032 tris (stl 1032 facets)
-I (2704) A3dStartup: frame=0 220 ms (skin 0 bin 9 draw 210) lit=31899/129600
-I (2704) A3dStartup: startup 3D animation started
-...
-I (25444) A3dStartup: startup 3D animation stopped, resources released
-I (25454) LcdDisplay: Clock mode on
+I (2304) StateMachine: State: unknown -> starting
+I (2574) WifiBoard: Starting WiFi connection attempt
+I (16034) WifiBoard: Connected to WiFi: hwmguest
+I (16034) StateMachine: State: starting -> activating
+I (17294) StateMachine: State: activating -> idle
+I (17324) LcdDisplay: Clock mode on
 ```
-
-`lit=` 是非背景像素数，用来区分“渲染了但没画出来”和“根本没渲染”。
 
 ## 已知限制
 
-* C5 无 FPU，1032 面约 4.4 fps；动画期间 LVGL 刷新会被渲染任务抢占，
-  界面更新最多延迟一帧（~225 ms）。
-* 启动动画只在 `starting`/`activating` 阶段显示；进入 idle 立即切换为时钟屏。
-* `components/a3d` 的 `a3d_board.h` 含 C5 板级补丁（`MAX_WORKERS 1`、
-  `HAS_FPU 0`），换目标芯片时需检查。
+* 图片是静态的，不旋转；如需动画可生成多帧 PNG/GIF，但会增加 flash 与解码开销。
+* 300×300 的 RGB565A8 占 270 KB flash；若空间紧张可降到 240×240（172 KB）。
+* `a3d` 组件与 `fox.a3d` 已从工程移除，`CMakeLists.txt` 不再设置
+  `EXTRA_COMPONENT_DIRS`。

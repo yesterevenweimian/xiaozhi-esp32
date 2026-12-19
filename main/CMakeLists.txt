@@ -26,7 +26,6 @@ set(SOURCES "audio/audio_codec.cc"
             "display/lvgl_display/gif/gifdec.c"
             "display/lvgl_display/jpg/image_to_jpeg.cpp"
             "display/lvgl_display/jpg/jpeg_to_image.c"
-            "display/a3d_startup.cc"
             "clock/clock_assets.cc"
             "clock/clock_screen.cc"
             "weather/weather_service.cc"
@@ -1028,17 +1027,51 @@ if(CLOCK_ASSETS_STALE)
     message(STATUS "Generated ${CLOCK_ASSETS_BIN} from ${CLOCK_PNG_DIR}")
 endif()
 
+# Boot logo: assets/boot_logo.bin is rendered offline from assets/boot_logo.stl
+# by scripts/stl_to_boot_logo.py.  Generate it at configure time when it is
+# missing or older than the STL / script, so a fresh checkout still builds.
+set(BOOT_LOGO_STL "${CMAKE_CURRENT_LIST_DIR}/assets/boot_logo.stl")
+set(BOOT_LOGO_BIN "${CMAKE_CURRENT_LIST_DIR}/assets/boot_logo.bin")
+set(BOOT_LOGO_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../scripts/stl_to_boot_logo.py")
+set(BOOT_LOGO_SIZE 300)
+
+set(BOOT_LOGO_STALE FALSE)
+if(NOT EXISTS "${BOOT_LOGO_BIN}")
+    set(BOOT_LOGO_STALE TRUE)
+elseif("${BOOT_LOGO_STL}" IS_NEWER_THAN "${BOOT_LOGO_BIN}")
+    set(BOOT_LOGO_STALE TRUE)
+elseif("${BOOT_LOGO_SCRIPT}" IS_NEWER_THAN "${BOOT_LOGO_BIN}")
+    set(BOOT_LOGO_STALE TRUE)
+endif()
+
+if(BOOT_LOGO_STALE)
+    execute_process(
+        COMMAND "${python}" "${BOOT_LOGO_SCRIPT}" "${BOOT_LOGO_STL}"
+                --out-bin "${BOOT_LOGO_BIN}"
+                --size ${BOOT_LOGO_SIZE} --yaw 0 --tilt 12
+                --color ff0000 --margin 0.85
+        RESULT_VARIABLE BOOT_LOGO_RESULT
+        OUTPUT_VARIABLE BOOT_LOGO_OUTPUT
+        ERROR_VARIABLE BOOT_LOGO_ERROR
+    )
+    if(NOT BOOT_LOGO_RESULT EQUAL 0)
+        message(FATAL_ERROR "boot_logo.bin generation failed:\n"
+                            "${BOOT_LOGO_OUTPUT}\n${BOOT_LOGO_ERROR}")
+    endif()
+    message(STATUS "Generated ${BOOT_LOGO_BIN} from ${BOOT_LOGO_STL}")
+endif()
+
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} clock/clock_assets.bin
-                                assets/hua3d.stl
+                                assets/boot_logo.bin
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
                     PRIV_REQUIRES
-                        a3d
                         esp_pm
                         esp_psram
                         esp_netif
                         esp_driver_gpio
+                        esp_adc
                         esp_driver_uart
                         esp_driver_spi
                         esp_driver_i2c

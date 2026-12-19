@@ -5,7 +5,6 @@
 #include "assets/lang_config.h"
 #include "application.h"
 #include "clock_screen.h"
-#include "a3d_startup.h"
 
 #include <vector>
 #include <algorithm>
@@ -26,6 +25,35 @@
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_awesome_30_4);
+
+// The boot screen logo: the 华 character rendered offline from its STL by
+// scripts/stl_to_boot_logo.py, embedded as an RGB565A8 blob. Showing a static
+// image costs nothing at runtime, unlike the a3d renderer it replaced.
+extern const uint8_t boot_logo_start[] asm("_binary_boot_logo_bin_start");
+extern const uint8_t boot_logo_end[] asm("_binary_boot_logo_bin_end");
+
+namespace {
+
+constexpr uint32_t kBootLogoWidth = 300;
+constexpr uint32_t kBootLogoHeight = 300;
+
+lv_obj_t* CreateBootLogo(lv_obj_t* parent) {
+    static lv_image_dsc_t dsc;
+    dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    dsc.header.w = kBootLogoWidth;
+    dsc.header.h = kBootLogoHeight;
+    dsc.header.stride = kBootLogoWidth * 2;
+    dsc.data_size = static_cast<uint32_t>(boot_logo_end - boot_logo_start);
+    dsc.data = boot_logo_start;
+
+    lv_obj_t* image = lv_image_create(parent);
+    lv_image_set_src(image, &dsc);
+    lv_obj_center(image);
+    return image;
+}
+
+}  // namespace
 
 void LcdDisplay::InitializeLcdThemes() {
     auto text_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_TEXT_FONT);
@@ -318,6 +346,10 @@ LcdDisplay::~LcdDisplay() {
     if (emoji_image_ != nullptr) {
         lv_obj_del(emoji_image_);
     }
+    if (boot_logo_ != nullptr) {
+        lv_obj_del(boot_logo_);
+        boot_logo_ = nullptr;
+    }
     if (emoji_box_ != nullptr) {
         lv_obj_del(emoji_box_);
     }
@@ -387,11 +419,6 @@ void LcdDisplay::InitializeClockScreen() {
 void LcdDisplay::SetClockMode(bool on) {
     if (clock_screen_ == nullptr || clock_mode_ == on) {
         return;
-    }
-    // The clock face replaces the startup screen, so stop rendering 3D frames
-    // as soon as the device goes idle.
-    if (on && A3dStartup::GetInstance().running()) {
-        A3dStartup::GetInstance().Stop();
     }
     DisplayLockGuard lock(this);
     clock_mode_ = on;
@@ -571,6 +598,10 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
     lv_label_set_text(emoji_label_, FONT_AWESOME_MICROCHIP_AI);
+
+    // Static 华 boot logo replaces the AI icon on the boot screen.
+    boot_logo_ = CreateBootLogo(screen);
+    lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
 
     InitializeClockScreen();
 }
@@ -924,11 +955,10 @@ void LcdDisplay::SetupUI() {
     lv_obj_center(emoji_image_);
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
-    // Startup screen: the a3d fox animation replaces the static AI logo.
-    if (A3dStartup::GetInstance().Start(
-            emoji_box_, lv_color_to_u16(lvgl_theme->background_color()))) {
-        lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
-    }
+    // Startup screen: the static 华 logo replaces the AI icon. It is hidden
+    // again as soon as any other emotion is shown.
+    boot_logo_ = CreateBootLogo(emoji_box_);
+    lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
 
     /* Middle layer: preview_image_ - centered display */
     preview_image_ = lv_image_create(screen);
@@ -1162,20 +1192,25 @@ void LcdDisplay::SetEmotion(const char* emotion) {
         ESP_LOGW(TAG, "SetEmotion('%s') called before SetupUI() - emotion will not be displayed!", emotion);
     }
 
-    // The startup screen is the a3d animation, not the static AI logo. Keep it
-    // running for "microchip_ai" and tear it down for any other emotion.
-    if (emoji_label_ != nullptr) {
+    // The boot screen shows the static 华 logo instead of the AI icon. Keep it
+    // for "microchip_ai" and hide it for every other emotion.
+    if (boot_logo_ != nullptr) {
         if (emotion != nullptr && strcmp(emotion, "microchip_ai") == 0) {
-            if (A3dStartup::GetInstance().Start(
-                    emoji_box_,
-                    lv_color_to_u16(static_cast<LvglTheme*>(current_theme_)
-                                        ->background_color()))) {
+            DisplayLockGuard lock(this);
+            if (gif_controller_) {
+                gif_controller_->Stop();
+                gif_controller_.reset();
+            }
+            lv_obj_remove_flag(boot_logo_, LV_OBJ_FLAG_HIDDEN);
+            if (emoji_label_ != nullptr) {
                 lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
             }
-        } else if (A3dStartup::GetInstance().running()) {
-            A3dStartup::GetInstance().Stop();
-            lv_obj_remove_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+            if (emoji_image_ != nullptr) {
+                lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+            }
+            return;
         }
+        lv_obj_add_flag(boot_logo_, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (emoji_image_ == nullptr) {

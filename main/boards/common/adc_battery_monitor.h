@@ -9,6 +9,12 @@
 class AdcBatteryMonitor {
 public:
     AdcBatteryMonitor(adc_unit_t adc_unit, adc_channel_t adc_channel, float upper_resistor, float lower_resistor, gpio_num_t charging_pin = GPIO_NUM_NC);
+    // Reuse ADC unit / calibration handles created by the caller. Needed when
+    // ADC_UNIT_1 is already initialised elsewhere: a second
+    // adc_oneshot_new_unit() for the same unit fails with ESP_ERR_INVALID_STATE.
+    AdcBatteryMonitor(adc_oneshot_unit_handle_t adc_handle, adc_cali_handle_t adc_cali_handle,
+                      adc_channel_t adc_channel, float upper_resistor, float lower_resistor,
+                      gpio_num_t charging_pin = GPIO_NUM_NC);
     ~AdcBatteryMonitor();
 
     bool IsCharging();
@@ -24,6 +30,7 @@ private:
     bool is_charging_ = false;
     std::function<void(bool)> on_charging_status_changed_;
 
+    void StartMonitorTimer();
     void CheckBatteryStatus();
 };
 

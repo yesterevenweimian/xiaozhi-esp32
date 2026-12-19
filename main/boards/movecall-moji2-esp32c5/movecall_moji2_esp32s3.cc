@@ -23,6 +23,10 @@
 
 #include "adc_battery_monitor.h"
 #include "sleep_timer.h"
+#include <esp_timer.h>
+#include <esp_adc/adc_oneshot.h>
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
 
 #define TAG "MovecallMoji2ESP32C5"
 
@@ -224,18 +228,171 @@ private:
     PowerSaveTimer* power_save_timer_ = nullptr;
     AdcBatteryMonitor* adc_battery_monitor_ = nullptr;
 
-    void InitializeBatteryMonitor() {
-        adc_battery_monitor_ = new AdcBatteryMonitor(ADC_UNIT_1, ADC_CHANNEL_3, 5100000, 5100000, GPIO_NUM_NC);
-        adc_battery_monitor_->OnChargingStatusChanged([this](bool is_charging) {
-            if (power_save_timer_ != nullptr){
-                if (is_charging) {
-                    power_save_timer_->SetEnabled(false);
-                } else {
-                    power_save_timer_->SetEnabled(true);
-                }
-            }
+    // Fast battery voltage path. The estimation library reads 10 ADC samples
+    // per query and only updates its charging trend every 200 s, which is why
+    // the UI used to lag seconds behind plug/unplug. One ADC read per second
+    // is enough for a 6-bar gauge.
+    adc_oneshot_unit_handle_t battery_adc_handle_ = nullptr;
+    adc_cali_handle_t battery_adc_cali_handle_ = nullptr;
 
-        });
+    // Fast charging detection. With no charging-detect pin the estimation
+    // library only re-analyses the voltage trend every
+    // CONFIG_SOFTWARE_ESTIMATION_SAMPLE_COUNT(10) *
+    // CONFIG_SOFTWARE_ESTIMATION_SAMPLE_INTERVAL(20 s) = 200 s, so the bolt
+    // used to lag minutes behind plug/unplug. Track a short voltage history
+    // here and infer the state from the slope instead.
+    static constexpr int kVoltageHistory = 8;           // samples, one per second
+    static constexpr float kChargeSlopeThreshold = 0.012f;  // 12 mV over 4 s
+    static constexpr float kChargeHighVoltage = 4.17f;  // CV phase / full on USB
+    static constexpr float kChargeLowVoltage = 4.12f;   // settled battery voltage
+    float voltage_history_[kVoltageHistory] = {};
+    int voltage_history_index_ = 0;
+    int voltage_history_count_ = 0;
+    int64_t voltage_sample_time_us_ = 0;
+    float voltage_ema_ = -1.0f;
+    bool fast_charging_ = false;
+
+    void InitializeBatteryAdc() {
+        adc_oneshot_unit_init_cfg_t unit_cfg = {};
+        unit_cfg.unit_id = ADC_UNIT_1;
+        unit_cfg.ulp_mode = ADC_ULP_MODE_DISABLE;
+        if (adc_oneshot_new_unit(&unit_cfg, &battery_adc_handle_) != ESP_OK) {
+            ESP_LOGW(TAG, "Battery ADC unit init failed");
+            battery_adc_handle_ = nullptr;
+            return;
+        }
+
+        adc_oneshot_chan_cfg_t chan_cfg = {};
+        chan_cfg.atten = ADC_ATTEN_DB_12;
+        chan_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+        if (adc_oneshot_config_channel(battery_adc_handle_, ADC_CHANNEL_3, &chan_cfg) != ESP_OK) {
+            ESP_LOGW(TAG, "Battery ADC channel init failed");
+            adc_oneshot_del_unit(battery_adc_handle_);
+            battery_adc_handle_ = nullptr;
+            return;
+        }
+
+        adc_cali_curve_fitting_config_t cali_cfg = {};
+        cali_cfg.unit_id = ADC_UNIT_1;
+        cali_cfg.chan = ADC_CHANNEL_3;
+        cali_cfg.atten = ADC_ATTEN_DB_12;
+        cali_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+        if (adc_cali_create_scheme_curve_fitting(&cali_cfg, &battery_adc_cali_handle_) != ESP_OK) {
+            battery_adc_cali_handle_ = nullptr;
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+            adc_cali_line_fitting_config_t line_cfg = {};
+            line_cfg.unit_id = ADC_UNIT_1;
+            line_cfg.atten = ADC_ATTEN_DB_12;
+            line_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+            if (adc_cali_create_scheme_line_fitting(&line_cfg, &battery_adc_cali_handle_) != ESP_OK) {
+                battery_adc_cali_handle_ = nullptr;
+            }
+#endif
+        }
+        ESP_LOGI(TAG, "Battery ADC ready (unit=%p cali=%p)",
+                 battery_adc_handle_, battery_adc_cali_handle_);
+    }
+
+    // Battery voltage in volts, or -1 when the ADC is unavailable.
+    float ReadBatteryVoltage() {
+        if (battery_adc_handle_ == nullptr) {
+            return -1.0f;
+        }
+        int raw = 0;
+        if (adc_oneshot_read(battery_adc_handle_, ADC_CHANNEL_3, &raw) != ESP_OK) {
+            return -1.0f;
+        }
+        int voltage_mv = raw;
+        if (battery_adc_cali_handle_ != nullptr) {
+            if (adc_cali_raw_to_voltage(battery_adc_cali_handle_, raw, &voltage_mv) != ESP_OK) {
+                return -1.0f;
+            }
+        }
+        // The divider is 5.1M / 5.1M, so the ADC sees half the battery voltage.
+        return static_cast<float>(voltage_mv) / 1000.0f * 2.0f;
+    }
+
+    // Update the charging estimate from the smoothed voltage and its slope.
+    // Sampling is capped at one history entry per second; GetBatteryLevel() is
+    // called by both the status bar and the clock screen, so without the cap
+    // the history window would shrink to half a second.
+    void UpdateChargingFromVoltage(float voltage) {
+        if (voltage_ema_ < 0.0f) {
+            voltage_ema_ = voltage;
+        } else {
+            voltage_ema_ = voltage_ema_ * 0.6f + voltage * 0.4f;
+        }
+
+        int64_t now = esp_timer_get_time();
+        if (voltage_sample_time_us_ != 0 && now - voltage_sample_time_us_ < 1000000) {
+            return;
+        }
+        voltage_sample_time_us_ = now;
+        voltage_history_[voltage_history_index_] = voltage_ema_;
+        voltage_history_index_ = (voltage_history_index_ + 1) % kVoltageHistory;
+        if (voltage_history_count_ < kVoltageHistory) {
+            voltage_history_count_++;
+        }
+
+        bool previous = fast_charging_;
+        if (voltage_history_count_ >= 5) {
+            // Compare against the sample from four seconds ago.
+            int previous_index =
+                (voltage_history_index_ - 5 + kVoltageHistory) % kVoltageHistory;
+            float delta = voltage_ema_ - voltage_history_[previous_index];
+            if (delta > kChargeSlopeThreshold) {
+                fast_charging_ = true;
+            } else if (delta < -kChargeSlopeThreshold) {
+                fast_charging_ = false;
+            } else if (voltage_ema_ >= kChargeHighVoltage) {
+                fast_charging_ = true;
+            } else if (voltage_ema_ < kChargeLowVoltage) {
+                fast_charging_ = false;
+            }
+        }
+        if (fast_charging_ != previous) {
+            ESP_LOGI(TAG, "Charging %s (%.3f V, ema %.3f V)",
+                     fast_charging_ ? "detected" : "cleared", voltage, voltage_ema_);
+            // Keep the power-save timer off while charging, on otherwise. The
+            // estimation library's own callback flaps every ~200 s because its
+            // trend window is so long, so drive it from the fast detector.
+            if (power_save_timer_ != nullptr) {
+                power_save_timer_->SetEnabled(!fast_charging_);
+            }
+        }
+    }
+
+    // Piecewise curve matching the estimation library's default points.
+    static int BatteryVoltageToLevel(float voltage) {
+        static const float kVoltage[] = {3.3f, 3.5f, 3.6f, 3.7f, 3.8f, 3.9f, 4.0f, 4.1f, 4.2f};
+        static const int kLevel[] = {0, 10, 25, 40, 55, 70, 80, 90, 100};
+        const int count = 9;
+        if (voltage <= kVoltage[0]) {
+            return 0;
+        }
+        if (voltage >= kVoltage[count - 1]) {
+            return 100;
+        }
+        for (int i = 1; i < count; i++) {
+            if (voltage < kVoltage[i]) {
+                float ratio = (voltage - kVoltage[i - 1]) / (kVoltage[i] - kVoltage[i - 1]);
+                return static_cast<int>(kLevel[i - 1] + ratio * (kLevel[i] - kLevel[i - 1]));
+            }
+        }
+        return 100;
+    }
+
+    void InitializeBatteryMonitor() {
+        if (battery_adc_handle_ != nullptr && battery_adc_cali_handle_ != nullptr) {
+            // Share the board-owned ADC unit: creating a second unit for the
+            // same ADC_UNIT_1 fails with ESP_ERR_INVALID_STATE.
+            adc_battery_monitor_ = new AdcBatteryMonitor(
+                battery_adc_handle_, battery_adc_cali_handle_, ADC_CHANNEL_3,
+                5100000, 5100000, GPIO_NUM_NC);
+        } else {
+            adc_battery_monitor_ = new AdcBatteryMonitor(
+                ADC_UNIT_1, ADC_CHANNEL_3, 5100000, 5100000, GPIO_NUM_NC);
+        }
     }
 
     void InitializePowerSaveTimer() {
@@ -352,6 +509,7 @@ public:
     MovecallMoji2ESP32C5() : boot_button_(BOOT_BUTTON_GPIO) {  
         InitializeCodecI2c();
         InitializePowerSaveTimer();
+        InitializeBatteryAdc();
         InitializeBatteryMonitor();
         InitializeSpi();
         InitializeSt77916Display();
@@ -381,10 +539,36 @@ public:
         return &audio_codec;
     }
 
+    // Read the battery voltage directly instead of going through
+    // adc_battery_estimation_get_capacity(), which is far too slow for a
+    // per-second UI refresh:
+    //   - CONFIG_ADC_FILTER_WINDOW_SIZE=10 means 10 blocking adc_oneshot_read()
+    //     calls plus calibration per query;
+    //   - with CONFIG_BATTERY_STATE_SOFTWARE_ESTIMATION=y and no charging-pin
+    //     callback (GPIO_NUM_NC on this board) the capacity is held monotonic
+    //     between trend samples, and the trend is only re-analysed once
+    //     CONFIG_SOFTWARE_ESTIMATION_SAMPLE_COUNT(10) *
+    //     CONFIG_SOFTWARE_ESTIMATION_SAMPLE_INTERVAL(20 s) = 200 s of samples
+    //     have been collected.
+    // That combination is what made the charging bolt appear/disappear
+    // several seconds (and on a cold boot up to minutes) late.
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-        charging = adc_battery_monitor_->IsCharging();
-        discharging = adc_battery_monitor_->IsDischarging();
-        level = adc_battery_monitor_->GetBatteryLevel();
+        float voltage = ReadBatteryVoltage();
+        if (voltage > 0.0f) {
+            UpdateChargingFromVoltage(voltage);
+            // Use the smoothed voltage so the bar count does not flicker on
+            // ADC noise (±1 % around a bar boundary).
+            float smoothed = voltage_ema_ > 0.0f ? voltage_ema_ : voltage;
+            level = BatteryVoltageToLevel(smoothed);
+            // Before the slope window is filled the library's cached state is
+            // the best guess; afterwards the fast detector owns the decision.
+            charging = voltage_history_count_ >= 5 ? fast_charging_
+                                                   : adc_battery_monitor_->IsCharging();
+        } else {
+            level = adc_battery_monitor_->GetBatteryLevel();
+            charging = adc_battery_monitor_->IsCharging();
+        }
+        discharging = !charging;
         return true;
     }
 

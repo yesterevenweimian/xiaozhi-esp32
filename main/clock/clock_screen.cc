@@ -18,6 +18,15 @@ namespace {
 constexpr int kDesignSize = 360;
 constexpr uint32_t kTimeScale = 384;  // 1.5x
 constexpr const lv_font_t* kSmallFont = &font_puhui_basic_16_4;
+// The banner uses the theme text font (font_puhui_common_20_4): line_height 25,
+// base_line 6, and CJK glyph boxes reach y = 22 at their lowest. A 19 px line
+// box therefore clipped the bottom 1-3 rows of every line; 22 px lets the
+// glyph box fit exactly.
+constexpr int kBannerLineHeight = 22;
+constexpr int kBannerWidth = 205;
+constexpr int kBannerScrollMs = 500;
+constexpr int kBannerLeft = 70;  // expand 15 px left of the old x = 85
+constexpr int kBannerTop = 73;   // expand 5 px up from the old y = 78
 
 // Digit images are generated in this order: W36_0..9, O36_0..9, W18_0..9.
 ClockImage White36(int digit) {
@@ -100,6 +109,18 @@ lv_obj_t* CreateImage(lv_obj_t* parent, ClockImage image, int x, int y) {
     return obj;
 }
 
+// One banner line: a label inside the shared clipping container. Its size is
+// pinned so LVGL never re-derives it from the text.
+lv_obj_t* CreateBannerLabel(lv_obj_t* box, int y, const lv_font_t* font) {
+    lv_obj_t* label = lv_label_create(box);
+    lv_obj_set_pos(label, 0, y);
+    lv_obj_set_size(label, kBannerWidth, kBannerLineHeight);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    StyleLabel(label, font, lv_color_white());
+    return label;
+}
+
 lv_obj_t* CreateArc(lv_obj_t* parent, int start_angle, int end_angle, int max_value,
                     lv_arc_mode_t mode) {
     lv_obj_t* arc = lv_arc_create(parent);
@@ -134,6 +155,22 @@ void AstronautTimer(lv_timer_t* timer) {
     auto* clock = static_cast<ClockScreen*>(lv_timer_get_user_data(timer));
     if (clock != nullptr) {
         clock->AdvanceAstronaut();
+    }
+}
+
+// One step of the two-line banner scroll: the first line slides up and out,
+// the second slides up into its place, and a new line slides in below.
+void BannerScrollStep(void* var, int32_t value) {
+    auto* clock = static_cast<ClockScreen*>(var);
+    if (clock != nullptr) {
+        clock->ScrollBanner(value);
+    }
+}
+
+void BannerScrollDone(lv_anim_t* anim) {
+    auto* clock = static_cast<ClockScreen*>(lv_anim_get_user_data(anim));
+    if (clock != nullptr) {
+        clock->FinishBannerScroll();
     }
 }
 
@@ -201,14 +238,25 @@ void ClockScreen::BuildUi(lv_obj_t* parent, int width, int height) {
     weather_icon_ = CreateImage(root_, ClockImage::WX_T99, 246, 66);
     weather_image_ = ClockImage::WX_T99;
 
-    // Rotating banner.
-    banner_label_ = lv_label_create(root_);
-    lv_obj_set_pos(banner_label_, 45, 98);
-    lv_obj_set_size(banner_label_, 190, 26);
-    lv_obj_set_style_text_align(banner_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(banner_label_, LV_LABEL_LONG_CLIP);
-    StyleLabel(banner_label_, font_, lv_color_white());
+    // Rotating banner: one clipping container holds two stacked lines. The
+    // scroll animation slides both labels up by one line height, so the old
+    // line leaves through the top edge and the queued line enters from below.
+    lv_obj_t* banner_box = lv_obj_create(root_);
+    banner_box_ = banner_box;
+    // Expanded upward 5 px and leftward 15 px (one text column) where the
+    // round bezel still leaves room, so the taller 2 x 22 px line boxes fit.
+    lv_obj_set_pos(banner_box, kBannerLeft, kBannerTop);
+    lv_obj_set_size(banner_box, kBannerWidth, kBannerLineHeight * 2);
+    lv_obj_set_style_bg_opa(banner_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(banner_box, 0, 0);
+    lv_obj_set_style_radius(banner_box, 0, 0);
+    lv_obj_set_style_pad_all(banner_box, 0, 0);
+    lv_obj_remove_flag(banner_box, LV_OBJ_FLAG_SCROLLABLE);
+
+    banner_label_ = CreateBannerLabel(banner_box, 0, font_);
+    banner_next_label_ = CreateBannerLabel(banner_box, kBannerLineHeight, font_);
     lv_label_set_text(banner_label_, "");
+    lv_label_set_text(banner_next_label_, "");
 
     // Temperature / humidity arcs hugging the round screen (behind the
     // numeric content). Left: temperature, right: humidity.
@@ -231,26 +279,28 @@ void ClockScreen::BuildUi(lv_obj_t* parent, int width, int height) {
     // Date + weekday.
     date_label_ = lv_label_create(root_);
     lv_obj_set_width(date_label_, 240);
-    lv_obj_align(date_label_, LV_ALIGN_TOP_MID, 0, 230);
+    lv_obj_align(date_label_, LV_ALIGN_TOP_MID, 0, 226);
     lv_obj_set_style_text_align(date_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(date_label_, LV_LABEL_LONG_CLIP);
     StyleLabel(date_label_, font_, lv_color_white());
     lv_label_set_text(date_label_, "--");
 
-    // Temperature / humidity icons and values below each arc.
-    temp_icon_ = CreateImage(root_, ClockImage::TEMP_ICON, 74, 300);
-    humidity_icon_ = CreateImage(root_, ClockImage::HUM_ICON, 260, 300);
+    // Temperature / humidity icons and values below each arc. The icons sit
+    // two character-widths (~32 px) further out toward the two screen sides.
+    temp_icon_ = CreateImage(root_, ClockImage::TEMP_ICON, 73, 246);
+    humidity_icon_ = CreateImage(root_, ClockImage::HUM_ICON, 263, 246);
 
     temp_value_ = lv_label_create(root_);
-    lv_obj_set_pos(temp_value_, 100, 298);
-    lv_obj_set_size(temp_value_, 44, 24);
+    lv_obj_set_pos(temp_value_, 74, 274);
+    lv_obj_set_size(temp_value_, 54, 19);
+    lv_obj_set_style_text_align(temp_value_, LV_TEXT_ALIGN_CENTER, 0);
     StyleLabel(temp_value_, kSmallFont, lv_color_white());
     lv_label_set_text(temp_value_, "--");
 
     humidity_value_ = lv_label_create(root_);
-    lv_obj_set_pos(humidity_value_, 216, 298);
-    lv_obj_set_size(humidity_value_, 42, 24);
-    lv_obj_set_style_text_align(humidity_value_, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(humidity_value_, 232, 274);
+    lv_obj_set_size(humidity_value_, 54, 19);
+    lv_obj_set_style_text_align(humidity_value_, LV_TEXT_ALIGN_CENTER, 0);
     StyleLabel(humidity_value_, kSmallFont, lv_color_white());
     lv_label_set_text(humidity_value_, "--");
 
@@ -297,32 +347,35 @@ void ClockScreen::BuildUi(lv_obj_t* parent, int width, int height) {
     {
         std::memset(charge_bolt_buf_, 0, sizeof(charge_bolt_buf_));
         charge_bolt_ = lv_canvas_create(root_);
-        lv_canvas_set_buffer(charge_bolt_, charge_bolt_buf_, 6, 13, LV_COLOR_FORMAT_ARGB8888);
-        // Vertical bolt to the right of the battery icon, redrawn from the
-        // supplied reference silhouette.
-        lv_obj_set_pos(charge_bolt_, 205, 7);
+        lv_canvas_set_buffer(charge_bolt_, charge_bolt_buf_, 8, 14, LV_COLOR_FORMAT_ARGB8888);
+        // Bolt to the right of the battery icon, traced from the supplied
+        // 130x294 reference silhouette: a thin diagonal band from the top-right
+        // down to the left, a horizontal wedge in the middle, then a tapering
+        // vertical tail.
+        lv_obj_set_pos(charge_bolt_, 205, 6);
         lv_obj_set_style_bg_opa(charge_bolt_, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(charge_bolt_, 0, 0);
         lv_obj_set_style_pad_all(charge_bolt_, 0, 0);
         lv_obj_remove_flag(charge_bolt_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(charge_bolt_, LV_OBJ_FLAG_HIDDEN);
-        static const char* const kBoltMask[13] = {
-            "...##.",
-            "..##..",
-            ".##...",
-            "##....",
-            "##....",
-            "######",
-            "...###",
-            "....##",
-            "....##",
-            "...##.",
-            "..##..",
-            ".##...",
-            "##....",
+        static const char* const kBoltMask[14] = {
+            "....#...",
+            "....#...",
+            "...##...",
+            "...##...",
+            "..###...",
+            "..####..",
+            ".#######",
+            "#######.",
+            ".######.",
+            "...###..",
+            "...##...",
+            "...##...",
+            "...#....",
+            "...#....",
         };
-        for (int row = 0; row < 13; row++) {
-            for (int col = 0; col < 6; col++) {
+        for (int row = 0; row < 14; row++) {
+            for (int col = 0; col < 8; col++) {
                 if (kBoltMask[row][col] == '#') {
                     lv_canvas_set_px(charge_bolt_, col, row,
                                      lv_color_white(), LV_OPA_COVER);
@@ -343,7 +396,9 @@ void ClockScreen::SetVisible(bool visible) {
     if (visible) {
         lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
         banner_tick_ = 0;
-        battery_tick_ = 5;
+        // Show both banner lines immediately instead of waiting for the first
+        // scroll step.
+        ResetBanner();
     } else {
         lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
     }
@@ -357,7 +412,10 @@ void ClockScreen::ApplyTheme(const lv_font_t* font) {
     StyleLabel(city_label_, font_, lv_color_white());
     StyleLabel(aqi_label_, font_, lv_color_black());
     StyleLabel(banner_label_, font_, lv_color_white());
+    StyleLabel(banner_next_label_, font_, lv_color_white());
     StyleLabel(date_label_, font_, lv_color_white());
+    StyleLabel(temp_value_, kSmallFont, lv_color_white());
+    StyleLabel(humidity_value_, kSmallFont, lv_color_white());
 }
 
 void ClockScreen::Update() {
@@ -382,18 +440,17 @@ void ClockScreen::Update() {
         ApplyWeather(weather);
     }
 
-    // Six banner lines, one every 2 seconds.
-    if (++banner_tick_ >= 2) {
+    // Banner scrolls one line every 3 seconds.
+    if (++banner_tick_ >= 3) {
         banner_tick_ = 0;
-        banner_index_ = (banner_index_ + 1) % 6;
-        ApplyBannerText();
+        if (!banner_scrolling_) {
+            StartBannerScroll();
+        }
     }
 
-    // Battery is slow changing, refresh every 5 seconds.
-    if (++battery_tick_ >= 5) {
-        battery_tick_ = 0;
-        UpdateBattery();
-    }
+    // Refresh the battery every second so the charging bolt reacts to
+    // plug/unplug immediately (the board reads one ADC sample per call).
+    UpdateBattery();
 }
 
 void ClockScreen::UpdateTime(int hour, int minute, int second, bool valid) {
@@ -458,7 +515,7 @@ void ClockScreen::ApplyWeather(const WeatherSnapshot& weather) {
         banner_texts_[4] = "最低温度--°C";
         banner_texts_[5] = "最高温度--°C";
         banner_index_ = 0;
-        ApplyBannerText();
+        ResetBanner();
         return;
     }
 
@@ -553,15 +610,79 @@ void ClockScreen::ApplyWeather(const WeatherSnapshot& weather) {
     banner_texts_[3] = "今日" + weather.today_weather;
     banner_texts_[4] = "最低温度" + weather.temp_min + "°C";
     banner_texts_[5] = "最高温度" + weather.temp_max + "°C";
-    ApplyBannerText();
+    // Keep the current line in place and refresh the queued one, so a weather
+    // update does not restart the scroll mid-step.
+    if (!banner_scrolling_) {
+        ResetBanner();
+    }
 }
 
-void ClockScreen::ApplyBannerText() {
-    if (banner_label_ == nullptr) {
+void ClockScreen::ResetBanner() {
+    if (banner_label_ == nullptr || banner_next_label_ == nullptr) {
         return;
     }
-    const std::string& text = banner_texts_[banner_index_];
-    lv_label_set_text(banner_label_, text.empty() ? "" : text.c_str());
+    if (banner_scrolling_) {
+        lv_anim_delete(this, BannerScrollStep);
+        banner_scrolling_ = false;
+    }
+    const std::string& current = banner_texts_[banner_index_];
+    const std::string& next = banner_texts_[(banner_index_ + 1) % 6];
+    lv_label_set_text(banner_label_, current.empty() ? "" : current.c_str());
+    lv_label_set_text(banner_next_label_, next.empty() ? "" : next.c_str());
+    lv_obj_set_y(banner_label_, 0);
+    lv_obj_set_y(banner_next_label_, kBannerLineHeight);
+
+    // One-shot layout diagnostic: confirms the labels really own the full
+    // banner width instead of being clipped to a narrow content area.
+    static bool logged_layout = false;
+    if (!logged_layout && !current.empty() && !next.empty()) {
+        logged_layout = true;
+        ESP_LOGI(TAG, "banner '%s' w=%d content=%d text=%d | '%s' w=%d content=%d text=%d",
+                 lv_label_get_text(banner_label_), lv_obj_get_width(banner_label_),
+                 lv_obj_get_content_width(banner_label_),
+                 lv_obj_get_self_width(banner_label_),
+                 lv_label_get_text(banner_next_label_), lv_obj_get_width(banner_next_label_),
+                 lv_obj_get_content_width(banner_next_label_),
+                 lv_obj_get_self_width(banner_next_label_));
+    }
+}
+
+void ClockScreen::StartBannerScroll() {
+    if (banner_label_ == nullptr || banner_next_label_ == nullptr) {
+        return;
+    }
+    // Line 1 slides up and out of its box, line 2 slides up into the first
+    // box, and the new line slides in from below the second box.
+    const std::string& next = banner_texts_[(banner_index_ + 1) % 6];
+    lv_label_set_text(banner_next_label_, next.empty() ? "" : next.c_str());
+    lv_obj_set_y(banner_label_, 0);
+    lv_obj_set_y(banner_next_label_, kBannerLineHeight);
+
+    lv_anim_init(&banner_anim_);
+    lv_anim_set_var(&banner_anim_, this);
+    lv_anim_set_exec_cb(&banner_anim_, BannerScrollStep);
+    lv_anim_set_values(&banner_anim_, 0, kBannerLineHeight);
+    lv_anim_set_duration(&banner_anim_, kBannerScrollMs);
+    lv_anim_set_path_cb(&banner_anim_, lv_anim_path_ease_in_out);
+    lv_anim_set_completed_cb(&banner_anim_, BannerScrollDone);
+    lv_anim_set_user_data(&banner_anim_, this);
+    banner_scrolling_ = true;
+    lv_anim_start(&banner_anim_);
+}
+
+void ClockScreen::ScrollBanner(int32_t offset) {
+    if (banner_label_ == nullptr || banner_next_label_ == nullptr) {
+        return;
+    }
+    lv_obj_set_y(banner_label_, -offset);
+    lv_obj_set_y(banner_next_label_, kBannerLineHeight - offset);
+}
+
+void ClockScreen::FinishBannerScroll() {
+    banner_scrolling_ = false;
+    banner_index_ = (banner_index_ + 1) % 6;
+    // Line 2 is now the current line and the following text is queued below.
+    ResetBanner();
 }
 
 void ClockScreen::UpdateBattery() {
@@ -641,9 +762,10 @@ void ClockScreen::UpdateBattery() {
         }
     }
 
-    if (level != battery_level_ || charging != battery_charging_ ||
+    if (bars != battery_bar_count_ || charging != battery_charging_ ||
         usb_powered != battery_usb_powered_) {
         battery_level_ = level;
+        battery_bar_count_ = bars;
         battery_charging_ = charging;
         battery_usb_powered_ = usb_powered;
         ESP_LOGI(TAG, "Battery %d%% (%d bars), charging=%d usb=%d",
