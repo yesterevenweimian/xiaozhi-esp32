@@ -210,8 +210,9 @@ bool A3dStartup::Init(lv_obj_t* parent, uint16_t background) {
     // its central vertical stroke sits exactly on that axis (measured: stroke
     // centroid X/Z == bbox centre to <0.1 unit), so the yaw spin below reads as
     // the character turning around its own middle stroke. Pitch 0.20 rad gives
-    // a slight top-down view; distance 1.2x fit fills the round screen.
-    viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.2f);
+    // a slight top-down view; distance 1.5x fit shrinks the character and keeps
+    // a margin inside the round screen (raise the factor to shrink further).
+    viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.5f);
 
     viewer_ = viewer;
     executor_ = executor;

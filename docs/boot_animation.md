@@ -46,8 +46,8 @@ SetupUI() ──Start()──> 创建 lv_image + 渲染任务
   `skin` 耗时为 0，也不调用 `selectClip()` / `setPlaying()`。
 * 红色由 `viewer->setMaterial()` 指定（STL 自带材质为空），
   `ambient 0.45 / diffuse 0.55 / specular 0.15`，背光面仍保持红色而不是变黑。
-* 相机：`setOrbit(0.0f, 0.20f, fitDistance() * 1.2f)`（初始 yaw 正对镜头、
-  俯角 0.20 rad、距离 1.2 倍适配填满圆屏），之后按时间驱动绕 Y 轴自转：
+* 相机：`setOrbit(0.0f, 0.20f, fitDistance() * 1.5f)`（初始 yaw 正对镜头、
+  俯角 0.20 rad、距离 1.5 倍适配——模型缩小并在圆屏内留出边距），之后按时间驱动绕 Y 轴自转：
   `orbit(kYawRadPerSecond * dt / 1000, 0)`，帧率变化不会改变转速
   （当前 0.35 rad/s ≈ 20°/s，约 18 秒一圈）。
 * 渲染任务优先级 2；每帧之间 `vTaskDelay(10)`，让 idle 任务喂狗
@@ -79,8 +79,8 @@ TLS/MQTT——启动动画退出后设备恢复原有内存水位。
 * `kTileHeight`：内存旋钮，越小越省内部 SRAM，但 tile 数变多、调度开销上升。
 * `kTaskPriority`：渲染任务优先级，需低于 WiFi 任务、高于 LVGL 任务。
 * `kYawRadPerSecond`：自转速度（弧度/秒，时间驱动）。
-* 相机：`viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.2f)`，
-  第三个参数是距离，越小模型越大；第一个参数是初始 yaw。
+* 相机：`viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.5f)`，
+  第三个参数是距离（当前 1.5 倍适配），倍数越大模型越小；第一个参数是初始 yaw。
 * 材质/颜色：`viewer->setMaterial()` 的 `color`（当前红色）。
 * 背景色：`Start(parent, background)` 的第二个参数。
 * 换模型：STL 走 `openStlMemory()`（改 `EMBED_FILES` 与 `hua3d_stl_start/end`
@@ -99,12 +99,12 @@ python "$env:IDF_PATH\tools\idf.py" -p COM17 monitor
 
 ```
 I (639) A3dStartup: viewer ready 360x360, 991 verts 2066 tris (stl 2066 facets)
-I (719) A3dStartup: frame=0 71 ms (skin 0 bin 3 draw 68) lit=32321/129600
-I (719) A3dStartup: startup 3D animation started
-I (1729) A3dStartup: frame=10 84 ms (skin 0 bin 4 draw 80) lit=35046/129600
+I (699) A3dStartup: frame=0 56 ms (skin 0 bin 3 draw 52) lit=19902/129600
+I (699) A3dStartup: startup 3D animation started
+I (1589) A3dStartup: frame=10 61 ms (skin 0 bin 3 draw 58) lit=21687/129600
 ...
-I (7319) A3dStartup: startup 3D animation stopped, resources released
-I (7329) LcdDisplay: Clock mode on
+I (6989) A3dStartup: startup 3D animation stopped, resources released
+I (6999) LcdDisplay: Clock mode on
 ```
 
 `lit=` 是非背景像素数，用来区分“渲染了但没画出来”和“根本没渲染”。
@@ -113,8 +113,8 @@ I (7329) LcdDisplay: Clock mode on
 ## 已知限制
 
 * “华”字是 2066 面的立体雕刻模型（笔画为圆棒截面，991 顶点）；ESP32-S3
-  （FPU、双核）实测单帧 71–97 ms（skin 0 / bin 3–5 / draw 68–92），约
-  **10–14 fps**，覆盖约 3.2–3.6 万像素（25–28% 屏幕）。
+  （FPU、双核）在 1.5x 相机距离下实测单帧 56–94 ms（skin 0 / bin 3–6 /
+  draw 52–87），约 **11–18 fps**，覆盖约 2.0–2.2 万像素（15–17% 屏幕）。
 * 启动动画只在启动阶段显示；进入 idle 立即切换为时钟屏，任何非
   `microchip_ai` 表情也会停止动画并恢复静态图标。
 * `components/a3d` 的 `a3d_board.h` 按目标芯片区分 `MAX_WORKERS` / `HAS_FPU`
