@@ -20,6 +20,16 @@ import struct
 from datetime import datetime
 
 
+# Keep build logs from failing on non-ASCII text (e.g. Chinese wake word names)
+# when stdout/stderr use a legacy Windows code page such as cp1252 or cp936.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
+
+
 # =============================================================================
 # Pack model functions (from pack_model.py)
 # =============================================================================
@@ -621,6 +631,36 @@ def read_custom_wake_word_from_sdkconfig(sdkconfig_path):
     return None
 
 
+def parse_custom_wake_words(wake_word_value, default_display):
+    """
+    Parse one or more wake words from CONFIG_CUSTOM_WAKE_WORD.
+    Format: 'pinyin1|display1;pinyin2|display2'. The '|display' part is optional
+    and defaults to default_display.
+    Returns a list of {'command': ..., 'text': ...} dicts.
+    """
+    entries = []
+    if not wake_word_value:
+        return entries
+
+    # Accept both ASCII and full-width semicolons.
+    for raw in wake_word_value.replace('；', ';').split(';'):
+        raw = raw.strip()
+        if not raw:
+            continue
+        if '|' in raw:
+            command, display = raw.split('|', 1)
+            command = command.strip()
+            display = display.strip()
+        else:
+            command = raw
+            display = ''
+        if not display:
+            display = default_display
+        if command:
+            entries.append({'command': command, 'text': display})
+    return entries
+
+
 def get_language_from_multinet_models(multinet_models):
     """
     Determine language from multinet model names
@@ -892,23 +932,32 @@ def main():
     if custom_wake_word_config and multinet_model_paths:
         # Determine language from multinet models
         language = get_language_from_multinet_models(multinet_model_names)
-        
+
+        wake_word_entries = parse_custom_wake_words(
+            custom_wake_word_config['wake_word'],
+            custom_wake_word_config['display'])
+
         # Build multinet_model info structure
-        multinet_model_info = {
-            "language": language,
-            "duration": 3000,  # Default duration in ms
-            "threshold": custom_wake_word_config['threshold'],
-            "commands": [
-                {
-                    "command": custom_wake_word_config['wake_word'],
-                    "text": custom_wake_word_config['display'],
-                    "action": "wake"
-                }
-            ]
-        }
-        print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")
-        print(f"  wake word language: {language}")
-        print(f"  wake word threshold: {custom_wake_word_config['threshold']}")
+        if wake_word_entries:
+            multinet_model_info = {
+                "language": language,
+                "duration": 3000,  # Default duration in ms
+                "threshold": custom_wake_word_config['threshold'],
+                "commands": [
+                    {
+                        "command": entry['command'],
+                        "text": entry['text'],
+                        "action": "wake"
+                    }
+                    for entry in wake_word_entries
+                ]
+            }
+            for entry in wake_word_entries:
+                print(f"  custom wake word: {entry['command']} ({entry['text']})")
+            print(f"  wake word language: {language}")
+            print(f"  wake word threshold: {custom_wake_word_config['threshold']}")
+        else:
+            print("Warning: No valid custom wake words configured")
     
     # Check if we have anything to build
     if not wakenet_model_paths and not multinet_model_paths and not text_font_path and not emoji_collection_path and not extra_files_path and not multinet_model_info:

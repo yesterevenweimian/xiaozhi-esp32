@@ -766,14 +766,18 @@ config CUSTOM_WAKE_WORD
     default "xiao tu dou"
     depends on USE_CUSTOM_WAKE_WORD
     help
-        Custom Wake Word, use pinyin for Chinese, separated by spaces
+        Custom Wake Word, use pinyin for Chinese, separated by spaces.
+        Multiple wake words can be separated by ';', optionally followed by
+        '|display text' (for example: "ni hao xiao zhi|你好小智; xiao ai tong xue|小爱同学").
+        If display text is omitted, Custom Wake Word Display is used.
 
 config CUSTOM_WAKE_WORD_DISPLAY
     string "Custom Wake Word Display"
     default "小土豆"
     depends on USE_CUSTOM_WAKE_WORD
     help
-        Greeting sent to the server after wake word detection
+        Greeting sent to the server after wake word detection.
+        Used as the default display text when a wake word has no '|display text'.
 
 config CUSTOM_WAKE_WORD_THRESHOLD
     int "Custom Wake Word Threshold (%)"
