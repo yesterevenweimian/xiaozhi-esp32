@@ -24,7 +24,7 @@
 #include "adc_battery_monitor.h"
 #include "sleep_timer.h"
 
-#define TAG "MovecallMoji2ESP32C5"
+#define TAG "MovecallMoji2ESP32S3"
 
 static const st77916_lcd_init_cmd_t lcd_init_cmds[] = {
     {0xF0, (uint8_t []){0x28}, 1, 0},
@@ -213,7 +213,7 @@ static const st77916_lcd_init_cmd_t lcd_init_cmds[] = {
     {0x00, (uint8_t []){}, 0, 120},
 };
 
-class MovecallMoji2ESP32C5 : public WifiBoard {
+class MovecallMoji2ESP32S3 : public WifiBoard {
 private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     Button boot_button_;
@@ -225,7 +225,8 @@ private:
     AdcBatteryMonitor* adc_battery_monitor_ = nullptr;
 
     void InitializeBatteryMonitor() {
-        adc_battery_monitor_ = new AdcBatteryMonitor(ADC_UNIT_1, ADC_CHANNEL_3, 5100000, 5100000, GPIO_NUM_NC);
+        // Battery sense is GPIO1 on ESP32-S3 (ADC1_CH0)
+        adc_battery_monitor_ = new AdcBatteryMonitor(ADC_UNIT_1, ADC_CHANNEL_0, 5100000, 5100000, GPIO_NUM_NC);
         adc_battery_monitor_->OnChargingStatusChanged([this](bool is_charging) {
             if (power_save_timer_ != nullptr){
                 if (is_charging) {
@@ -349,7 +350,7 @@ private:
     }
 
 public:
-    MovecallMoji2ESP32C5() : boot_button_(BOOT_BUTTON_GPIO) {  
+    MovecallMoji2ESP32S3() : boot_button_(BOOT_BUTTON_GPIO) {  
         InitializeCodecI2c();
         InitializePowerSaveTimer();
         InitializeBatteryMonitor();
@@ -390,4 +391,4 @@ public:
 
 };
 
-DECLARE_BOARD(MovecallMoji2ESP32C5);
+DECLARE_BOARD(MovecallMoji2ESP32S3);
