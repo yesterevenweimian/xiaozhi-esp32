@@ -322,11 +322,17 @@ void A3dStartup::Stop() {
     if (image_ == nullptr) {
         return;
     }
+    const UBaseType_t tasksBefore = uxTaskGetNumberOfTasks();
     if (running_) {
         stop_ = true;
         // One frame is ~190 ms on this part; give the task time to notice.
-        for (int i = 0; i < 400 && task_ != nullptr; ++i) {
+        int waitedMs = 0;
+        for (; waitedMs < 4000 && task_ != nullptr; waitedMs += 10) {
             vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (task_ != nullptr) {
+            ESP_LOGE(TAG, "render task STILL ALIVE after %d ms - it did not exit!",
+                     waitedMs);
         }
         running_ = false;
     }
@@ -368,5 +374,9 @@ void A3dStartup::Stop() {
         heap_caps_free(renderbuffer_);
         renderbuffer_ = nullptr;
     }
-    ESP_LOGI(TAG, "startup 3D animation stopped, resources released");
+    ESP_LOGI(TAG, "startup 3D animation stopped, resources released "
+                  "(FreeRTOS tasks %u -> %u, render task %s)",
+             static_cast<unsigned>(tasksBefore),
+             static_cast<unsigned>(uxTaskGetNumberOfTasks()),
+             task_ == nullptr ? "exited" : "STILL-ALIVE");
 }
