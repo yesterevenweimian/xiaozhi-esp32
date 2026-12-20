@@ -11,6 +11,8 @@
 #include <atomic>
 #include <memory>
 
+class ClockScreen;
+
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
 
@@ -51,11 +53,21 @@ public:
     virtual void ClearChatMessages() override;
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
     virtual void SetupUI() override;
+    virtual void SetClockMode(bool on) override;
+    virtual bool IsClockMode() const override { return clock_mode_; }
+    virtual void UpdateClock() override;
     // Add theme switching function
     virtual void SetTheme(Theme* theme) override;
     
     // Set whether to hide chat messages/subtitles
     void SetHideSubtitle(bool hide);
+
+private:
+    // Idle clock screen (rich weather clock)
+    ClockScreen* clock_screen_ = nullptr;
+    bool clock_mode_ = false;
+
+    void InitializeClockScreen();
 };
 
 // SPI LCD display

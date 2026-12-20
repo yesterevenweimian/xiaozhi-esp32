@@ -9,8 +9,10 @@
 #include "mcp_server.h"
 #include "assets.h"
 #include "settings.h"
+#include "weather_service.h"
 
 #include <cstring>
+#include <algorithm>
 #include <esp_log.h>
 #include <cJSON.h>
 #include <driver/gpio.h>
@@ -44,9 +46,32 @@ Application::Application() {
         .skip_unhandled_events = true
     };
     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
+
+#if CONFIG_USE_ALARM
+    esp_timer_create_args_t alarm_volume_args = {
+        .callback = [](void* arg) {
+            static_cast<Application*>(arg)->OnAlarmVolumeTick();
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "alarm_volume",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&alarm_volume_args, &alarm_volume_timer_));
+#endif
 }
 
 Application::~Application() {
+#if CONFIG_USE_ALARM
+    if (alarm_volume_timer_ != nullptr) {
+        esp_timer_stop(alarm_volume_timer_);
+        esp_timer_delete(alarm_volume_timer_);
+    }
+    if (general_timer_ != nullptr) {
+        delete general_timer_;
+        general_timer_ = nullptr;
+    }
+#endif
     if (clock_timer_handle_ != nullptr) {
         esp_timer_stop(clock_timer_handle_);
         esp_timer_delete(clock_timer_handle_);
@@ -84,6 +109,10 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     audio_service_.SetCallbacks(callbacks);
+
+#if CONFIG_USE_ALARM
+    general_timer_ = new GeneralTimer();
+#endif
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
@@ -179,7 +208,8 @@ void Application::Run() {
         MAIN_EVENT_START_LISTENING |
         MAIN_EVENT_STOP_LISTENING |
         MAIN_EVENT_ACTIVATION_DONE |
-        MAIN_EVENT_STATE_CHANGED;
+        MAIN_EVENT_STATE_CHANGED |
+        MAIN_EVENT_ALARM;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -204,6 +234,12 @@ void Application::Run() {
         if (bits & MAIN_EVENT_STATE_CHANGED) {
             HandleStateChangedEvent();
         }
+
+#if CONFIG_USE_ALARM
+        if (bits & MAIN_EVENT_ALARM) {
+            HandleAlarmEvent();
+        }
+#endif
 
         if (bits & MAIN_EVENT_TOGGLE_CHAT) {
             HandleToggleChatEvent();
@@ -249,6 +285,23 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+            display->UpdateClock();
+
+#if CONFIG_USE_ALARM
+            if (general_timer_ != nullptr && general_timer_->isRinging() &&
+                GetDeviceState() == kDeviceStateAlarm) {
+                if (audio_service_.IsIdle()) {
+                    PlaySound(Lang::Sounds::OGG_ALARM_RING);
+                }
+#if CONFIG_ALARM_RING_MAX_SECONDS > 0
+                if (alarm_ring_start_time_ > 0 &&
+                    time(nullptr) - alarm_ring_start_time_ >= CONFIG_ALARM_RING_MAX_SECONDS) {
+                    ESP_LOGI(TAG, "Alarm timeout, stopping");
+                    StopAlarm();
+                }
+#endif
+            }
+#endif
         
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -260,6 +313,10 @@ void Application::Run() {
 
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
+    // The idle clock shows the current city weather; start fetching once the
+    // network is actually up (idempotent).
+    WeatherService::GetInstance().Start();
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
@@ -301,6 +358,13 @@ void Application::HandleActivationDoneEvent() {
 
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
+
+#if CONFIG_USE_ALARM
+    // An alarm that fired during activation keeps ringing after activation.
+    if (IsAlarmRinging()) {
+        SetDeviceState(kDeviceStateAlarm);
+    }
+#endif
 
     has_server_time_ = ota_->HasServerTime();
 
@@ -512,6 +576,13 @@ void Application::InitializeProtocol() {
     protocol_->OnAudioChannelClosed([this, &board]() {
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
+#if CONFIG_USE_ALARM
+            if (general_timer_ != nullptr && general_timer_->isRinging()) {
+                // Keep the alarm state and its message, the alarm was the reason
+                // the audio channel was closed.
+                return;
+            }
+#endif
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
@@ -531,6 +602,11 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
+#if CONFIG_USE_ALARM
+                        if (general_timer_ != nullptr && general_timer_->isRinging()) {
+                            return;
+                        }
+#endif
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
@@ -673,6 +749,14 @@ void Application::StopListening() {
 
 void Application::HandleToggleChatEvent() {
     auto state = GetDeviceState();
+
+#if CONFIG_USE_ALARM
+    if (state == kDeviceStateAlarm) {
+        // A button press while the alarm rings dismisses it.
+        StopAlarm();
+        return;
+    }
+#endif
     
     if (state == kDeviceStateActivating) {
         SetDeviceState(kDeviceStateIdle);
@@ -727,6 +811,13 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 
 void Application::HandleStartListeningEvent() {
     auto state = GetDeviceState();
+
+#if CONFIG_USE_ALARM
+    if (state == kDeviceStateAlarm) {
+        StopAlarm();
+        state = GetDeviceState();
+    }
+#endif
     
     if (state == kDeviceStateActivating) {
         SetDeviceState(kDeviceStateIdle);
@@ -781,6 +872,14 @@ void Application::HandleWakeWordDetectedEvent() {
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+
+#if CONFIG_USE_ALARM
+    if (state == kDeviceStateAlarm) {
+        // The wake word dismisses the ringing alarm and starts a conversation.
+        StopAlarm();
+        state = GetDeviceState();
+    }
+#endif
 
     if (state == kDeviceStateIdle) {
         audio_service_.EncodeWakeWord();
@@ -857,6 +956,10 @@ void Application::HandleStateChangedEvent() {
     auto display = board.GetDisplay();
     auto led = board.GetLed();
     led->OnStateChanged();
+
+    // Idle means "no active conversation": show the clock screen instead of the
+    // chat UI. Any other state (wake word -> connecting -> listening ...) hides it.
+    display->SetClockMode(new_state == kDeviceStateIdle);
     
     switch (new_state) {
         case kDeviceStateUnknown:
@@ -912,6 +1015,17 @@ void Application::HandleStateChangedEvent() {
                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             }
             audio_service_.ResetDecoder();
+            break;
+        case kDeviceStateAlarm:
+            display->SetStatus(Lang::Strings::ALARM);
+            display->SetEmotion("neutral");
+#if CONFIG_USE_ALARM
+            if (general_timer_ != nullptr) {
+                display->SetChatMessage("system", general_timer_->GetAlarmMessage().c_str());
+            }
+#endif
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(true);
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
@@ -1114,3 +1228,132 @@ void Application::ResetProtocol() {
     });
 }
 
+#if CONFIG_USE_ALARM
+
+void Application::SetAlarmEvent() {
+    xEventGroupSetBits(event_group_, MAIN_EVENT_ALARM);
+}
+
+void Application::ClearAlarmEvent() {
+    xEventGroupClearBits(event_group_, MAIN_EVENT_ALARM);
+}
+
+bool Application::IsAlarmRinging() const {
+    return general_timer_ != nullptr && general_timer_->isRinging();
+}
+
+bool Application::GetNextAlarmTime(time_t* trigger_time) {
+    if (general_timer_ == nullptr) {
+        return false;
+    }
+    return general_timer_->GetNextAlarm(trigger_time);
+}
+
+std::vector<std::pair<time_t, std::string>> Application::GetAlarms() {
+    if (general_timer_ == nullptr) {
+        return {};
+    }
+    return general_timer_->GetAlarms();
+}
+
+void Application::AddAlarm(time_t trigger_time, const std::string& message) {
+    if (general_timer_ != nullptr) {
+        general_timer_->AddAlarm(trigger_time, message);
+    }
+}
+
+void Application::CancelAllAlarms() {
+    if (general_timer_ != nullptr) {
+        general_timer_->ClearAllAlarms();
+    }
+}
+
+void Application::OnAlarmVolumeTick() {
+    if (alarm_saved_volume_ < 0 || general_timer_ == nullptr ||
+        !general_timer_->isRinging()) {
+        return;
+    }
+    auto codec = Board::GetInstance().GetAudioCodec();
+    if (codec == nullptr) {
+        return;
+    }
+    int volume = codec->output_volume();
+    if (volume >= 100) {
+        return;
+    }
+    volume = std::min(100, volume + 15);
+    codec->SetOutputVolume(volume);
+    ESP_LOGI(TAG, "Alarm volume raised to %d%%", volume);
+}
+
+void Application::StopAlarm() {
+    if (general_timer_ == nullptr) {
+        return;
+    }
+    if (alarm_volume_timer_ != nullptr) {
+        esp_timer_stop(alarm_volume_timer_);
+    }
+    if (alarm_saved_volume_ >= 0) {
+        auto codec = Board::GetInstance().GetAudioCodec();
+        if (codec != nullptr) {
+            codec->SetOutputVolume(alarm_saved_volume_);
+            ESP_LOGI(TAG, "Alarm stopped, volume restored to %d%%", alarm_saved_volume_);
+        }
+        alarm_saved_volume_ = -1;
+    }
+    general_timer_->ClearRinging();
+    alarm_ring_start_time_ = 0;
+    audio_service_.ResetDecoder();
+    if (GetDeviceState() == kDeviceStateAlarm) {
+        SetDeviceState(kDeviceStateIdle);
+    }
+}
+
+void Application::HandleAlarmEvent() {
+    ClearAlarmEvent();
+
+    if (general_timer_ == nullptr || !general_timer_->isRinging()) {
+        return;
+    }
+
+    if (alarm_ring_start_time_ == 0) {
+        alarm_ring_start_time_ = time(nullptr);
+    }
+
+    auto state = GetDeviceState();
+    if (state == kDeviceStateAlarm) {
+        return;
+    }
+
+    ESP_LOGI(TAG, "Alarm is ringing, interrupting state %s",
+             DeviceStateMachine::GetStateName(state));
+
+    if (state == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+        if (protocol_ != nullptr) {
+            protocol_->CloseAudioChannel();
+        }
+        aborted_ = false;  // keep playing the alarm sound
+    } else if (state == kDeviceStateListening || state == kDeviceStateConnecting) {
+        if (protocol_ != nullptr && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+    }
+
+    bool entered = SetDeviceState(kDeviceStateAlarm);
+    if (!entered) {
+        ESP_LOGW(TAG, "Unable to enter alarm state from %s",
+                 DeviceStateMachine::GetStateName(state));
+    } else if (alarm_saved_volume_ < 0) {
+        auto codec = Board::GetInstance().GetAudioCodec();
+        if (codec != nullptr) {
+            alarm_saved_volume_ = codec->output_volume();
+            if (alarm_volume_timer_ != nullptr) {
+                esp_timer_start_periodic(alarm_volume_timer_, 3 * 1000 * 1000);
+            }
+            ESP_LOGI(TAG, "Alarm volume starts at %d%%", alarm_saved_volume_);
+        }
+    }
+}
+
+#endif  // CONFIG_USE_ALARM

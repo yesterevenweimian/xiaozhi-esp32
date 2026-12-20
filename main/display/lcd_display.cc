@@ -3,9 +3,13 @@
 #include "settings.h"
 #include "lvgl_theme.h"
 #include "assets/lang_config.h"
+#include "application.h"
+#include "clock_screen.h"
 
 #include <vector>
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
 #include <font_awesome.h>
 #include <esp_log.h>
 #include <esp_err.h>
@@ -300,6 +304,10 @@ LcdDisplay::~LcdDisplay() {
     if (preview_image_ != nullptr) {
         lv_obj_del(preview_image_);
     }
+    if (clock_screen_ != nullptr) {
+        delete clock_screen_;
+        clock_screen_ = nullptr;
+    }
     if (chat_message_label_ != nullptr) {
         lv_obj_del(chat_message_label_);
     }
@@ -348,6 +356,68 @@ bool LcdDisplay::Lock(int timeout_ms) {
 
 void LcdDisplay::Unlock() {
     lvgl_port_unlock();
+}
+
+void LcdDisplay::InitializeClockScreen() {
+    if (clock_screen_ != nullptr) {
+        return;
+    }
+    if (LV_HOR_RES < 320 || LV_VER_RES < 320) {
+        ESP_LOGW(TAG, "Display too small for the weather clock, skipping");
+        return;
+    }
+    auto* lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    clock_screen_ = new ClockScreen();
+    clock_screen_->Create(lv_screen_active(), LV_HOR_RES, LV_VER_RES,
+                          lvgl_theme->text_font()->font());
+
+    // Keep the status icons and system popups visible above the clock.
+    if (top_bar_ != nullptr) {
+        lv_obj_move_foreground(top_bar_);
+    }
+    if (status_bar_ != nullptr) {
+        lv_obj_move_foreground(status_bar_);
+    }
+    if (low_battery_popup_ != nullptr) {
+        lv_obj_move_foreground(low_battery_popup_);
+    }
+}
+
+void LcdDisplay::SetClockMode(bool on) {
+    if (clock_screen_ == nullptr || clock_mode_ == on) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+    clock_mode_ = on;
+    clock_screen_->SetVisible(on);
+    // The reference clock is a clean watch face: hide the status bars while it
+    // is shown and restore them as soon as the assistant leaves idle.
+    if (top_bar_ != nullptr) {
+        if (on) {
+            lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (status_bar_ != nullptr) {
+        if (on) {
+            lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (on) {
+        clock_screen_->Update();
+    }
+    ESP_LOGI(TAG, "Clock mode %s", on ? "on" : "off");
+}
+
+void LcdDisplay::UpdateClock() {
+    if (!clock_mode_ || clock_screen_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+    clock_screen_->Update();
 }
 
 #if CONFIG_USE_WECHAT_MESSAGE_STYLE
@@ -495,6 +565,8 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
     lv_label_set_text(emoji_label_, FONT_AWESOME_MICROCHIP_AI);
+
+    InitializeClockScreen();
 }
 #if CONFIG_IDF_TARGET_ESP32P4
 #define  MAX_MESSAGES 40
@@ -992,6 +1064,8 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
     lv_obj_center(low_battery_label_);
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+
+    InitializeClockScreen();
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
@@ -1286,6 +1360,11 @@ void LcdDisplay::SetTheme(Theme* theme) {
     
     // Update low battery popup
     lv_obj_set_style_bg_color(low_battery_popup_, lvgl_theme->low_battery_color(), 0);
+
+    if (clock_screen_ != nullptr) {
+        auto text_font = lvgl_theme->text_font()->font();
+        clock_screen_->ApplyTheme(text_font);
+    }
 
     // No errors occurred. Save theme to settings
     Display::SetTheme(lvgl_theme);

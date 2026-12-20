@@ -17,6 +17,7 @@ static const char* const STATE_STRINGS[] = {
     "upgrading",
     "activating",
     "audio_testing",
+    "alarm",
     "fatal_error",
     "invalid_state"
 };
@@ -61,6 +62,7 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
             // Can go to upgrading, idle, or back to wifi configuring (on error)
             return to == kDeviceStateUpgrading ||
                    to == kDeviceStateIdle ||
+                   to == kDeviceStateAlarm ||
                    to == kDeviceStateWifiConfiguring;
 
         case kDeviceStateUpgrading:
@@ -73,24 +75,35 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
             return to == kDeviceStateConnecting ||
                    to == kDeviceStateListening ||
                    to == kDeviceStateSpeaking ||
+                   to == kDeviceStateAlarm ||
                    to == kDeviceStateActivating ||
                    to == kDeviceStateUpgrading ||
                    to == kDeviceStateWifiConfiguring;
 
         case kDeviceStateConnecting:
-            // Can go to idle (failed) or listening (success)
+            // Can go to idle (failed), listening (success) or alarm
             return to == kDeviceStateIdle ||
-                   to == kDeviceStateListening;
+                   to == kDeviceStateListening ||
+                   to == kDeviceStateAlarm;
 
         case kDeviceStateListening:
-            // Can go to speaking or idle
+            // Can go to speaking, idle or alarm
             return to == kDeviceStateSpeaking ||
-                   to == kDeviceStateIdle;
+                   to == kDeviceStateIdle ||
+                   to == kDeviceStateAlarm;
 
         case kDeviceStateSpeaking:
-            // Can go to listening or idle
+            // Can go to listening, idle or alarm
             return to == kDeviceStateListening ||
-                   to == kDeviceStateIdle;
+                   to == kDeviceStateIdle ||
+                   to == kDeviceStateAlarm;
+
+        case kDeviceStateAlarm:
+            // Can go back to idle (dismissed) or start a conversation
+            return to == kDeviceStateIdle ||
+                   to == kDeviceStateConnecting ||
+                   to == kDeviceStateListening ||
+                   to == kDeviceStateSpeaking;
 
         case kDeviceStateFatalError:
             // Cannot transition out of fatal error

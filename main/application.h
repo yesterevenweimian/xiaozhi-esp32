@@ -10,12 +10,18 @@
 #include <mutex>
 #include <deque>
 #include <memory>
+#include <ctime>
+#include <utility>
+#include <vector>
 
 #include "protocol.h"
 #include "ota.h"
 #include "audio_service.h"
 #include "device_state.h"
 #include "device_state_machine.h"
+#if CONFIG_USE_ALARM
+#include "general_timer.h"
+#endif
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -31,6 +37,7 @@
 #define MAIN_EVENT_START_LISTENING      (1 << 10)
 #define MAIN_EVENT_STOP_LISTENING       (1 << 11)
 #define MAIN_EVENT_STATE_CHANGED        (1 << 12)
+#define MAIN_EVENT_ALARM                (1 << 13)
 
 
 enum AecMode {
@@ -112,6 +119,18 @@ public:
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
+
+#if CONFIG_USE_ALARM
+    /** Alarm clock integration (MCP tools and the idle clock screen). */
+    void SetAlarmEvent();
+    void ClearAlarmEvent();
+    void StopAlarm();
+    bool IsAlarmRinging() const;
+    bool GetNextAlarmTime(time_t* trigger_time);
+    std::vector<std::pair<time_t, std::string>> GetAlarms();
+    void AddAlarm(time_t trigger_time, const std::string& message);
+    void CancelAllAlarms();
+#endif
     
     /**
      * Reset protocol resources (thread-safe)
@@ -143,6 +162,14 @@ private:
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
+#if CONFIG_USE_ALARM
+    GeneralTimer* general_timer_ = nullptr;
+    time_t alarm_ring_start_time_ = 0;
+    int alarm_saved_volume_ = -1;
+    esp_timer_handle_t alarm_volume_timer_ = nullptr;
+    void OnAlarmVolumeTick();
+    void HandleAlarmEvent();
+#endif
 
     // Event handlers
     void HandleStateChangedEvent();
