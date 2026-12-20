@@ -6,8 +6,9 @@
 #include <freertos/task.h>
 
 // Startup screen: replaces the static AI logo with the a3d software-rendered
-// fox animation. Frames are rendered into a PSRAM RGB565 buffer that an LVGL
-// image object points at, so the animation lives inside the normal LVGL UI.
+// 华 character (hua3d.stl), spinning around its central vertical stroke.
+// Frames are rendered into a PSRAM RGB565 buffer that an LVGL image object
+// points at, so the animation lives inside the normal LVGL UI.
 //
 // Lifecycle: Start() from SetupUI(), Stop() when the clock screen takes over
 // (idle) or when another emotion is shown.

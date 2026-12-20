@@ -16,10 +16,10 @@
 
 #include <cstring>
 
-// The fox model with skeletal animation, a .a3d container embedded by
-// EMBED_FILES. ESP-IDF turns "assets/fox.a3d" into the symbols below.
-extern const uint8_t fox_a3d_start[] asm("_binary_fox_a3d_start");
-extern const uint8_t fox_a3d_end[] asm("_binary_fox_a3d_end");
+// The 华 character, a binary STL embedded by EMBED_FILES. ESP-IDF turns
+// "hua3d.stl" into the symbols below.
+extern const uint8_t hua3d_stl_start[] asm("_binary_hua3d_stl_start");
+extern const uint8_t hua3d_stl_end[] asm("_binary_hua3d_stl_end");
 
 namespace {
 
@@ -32,9 +32,7 @@ constexpr int kTileHeight = 10;
 constexpr int kTaskStack = 8192;
 constexpr UBaseType_t kTaskPriority = 2;
 // Turntable speed around Y. Time-based, so the frame rate does not change it.
-// Slower than the C5 demo's per-frame step: the S3 renders many more frames
-// per second, and a full turn in ~30 s keeps the fox calm on the boot screen.
-constexpr float kYawRadPerSecond = 0.2f;
+constexpr float kYawRadPerSecond = 0.35f;
 
 struct TileSink {
     uint16_t* fb = nullptr;
@@ -183,30 +181,44 @@ bool A3dStartup::Init(lv_obj_t* parent, uint16_t background) {
         return false;
     }
 
-    // The fox .a3d container carries its own materials, skeleton and clips,
-    // so no material override is needed: open it, select the first clip and
-    // let the skeletal animation play.
+    // The 华 STL has no materials, skinning or clips: it is one static mesh,
+    // so the material below is what paints it red.
     const size_t asset_bytes =
-        static_cast<size_t>(fox_a3d_end - fox_a3d_start);
-    if (!viewer->openAsset(fox_a3d_start, asset_bytes)) {
-        ESP_LOGE(TAG, "openAsset failed: %s", viewer->error());
+        static_cast<size_t>(hua3d_stl_end - hua3d_stl_start);
+    if (!viewer->openStlMemory(hua3d_stl_start, asset_bytes)) {
+        ESP_LOGE(TAG, "openStlMemory failed: %s", viewer->error());
         viewer->end();
         delete viewer;
         delete executor;
         return false;
     }
 
-    viewer->selectClip(0);
-    viewer->setPlaying(true);
+    // Solid red, with enough ambient that the unlit faces stay red instead of
+    // going black.
+    a3d::Material material;
+    material.color[0] = 1.0f;
+    material.color[1] = 0.0f;
+    material.color[2] = 0.0f;
+    material.ambient = 0.45f;
+    material.diffuse = 0.55f;
+    material.specular = 0.15f;
+    material.specularExponent = 8;
+    viewer->setMaterial(material);
+
     viewer->frameModel();
-    viewer->setOrbit(0.6f, 0.20f, viewer->fitDistance() * 1.5f);
+    // The camera orbits the bounding-box centre, and the 华 model is built so
+    // its central vertical stroke sits exactly on that axis (measured: stroke
+    // centroid X/Z == bbox centre to <0.1 unit), so the yaw spin below reads as
+    // the character turning around its own middle stroke. Pitch 0.20 rad gives
+    // a slight top-down view; distance 1.2x fit fills the round screen.
+    viewer->setOrbit(0.0f, 0.20f, viewer->fitDistance() * 1.2f);
 
     viewer_ = viewer;
     executor_ = executor;
-    ESP_LOGI(TAG, "viewer ready %dx%d, %u verts %u tris (fox asset %u bytes)",
+    ESP_LOGI(TAG, "viewer ready %dx%d, %u verts %u tris (stl %u facets)",
              view_, view_, static_cast<unsigned>(viewer->vertexCount()),
              static_cast<unsigned>(viewer->triangleCount()),
-             static_cast<unsigned>(asset_bytes));
+             static_cast<unsigned>(viewer->stlInfo().fileTriangles));
     return true;
 }
 

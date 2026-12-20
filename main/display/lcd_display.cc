@@ -924,7 +924,7 @@ void LcdDisplay::SetupUI() {
     lv_obj_center(emoji_image_);
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
-    // Startup screen: the a3d fox animation replaces the static AI logo.
+    // Startup screen: the a3d-rendered 华 character replaces the static AI logo.
     if (A3dStartup::GetInstance().Start(
             emoji_box_, lv_color_to_u16(lvgl_theme->background_color()))) {
         lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
