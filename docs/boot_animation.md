@@ -13,7 +13,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `components/a3d/` | a3d 渲染库（header-only），从 `esp32-c5-a3d` 工程移植 |
-| `main/assets/hua3d.stl` | “华”字低模（2066 三角面，103 KB），`EMBED_FILES` 嵌入固件 |
+| `main/assets/hua3d.stl` | “华”字低模（1552 三角面，76 KB），`EMBED_FILES` 嵌入固件 |
 | `main/display/a3d_startup.{h,cc}` | 启动动画模块：Viewer 初始化、渲染任务、LVGL 图像发布 |
 | `main/display/lcd_display.cc` | `SetupUI()` 启动动画；`SetEmotion()` / `SetClockMode()` 停止 |
 | `CMakeLists.txt`（根） | `EXTRA_COMPONENT_DIRS` 指向 `components/`，使 a3d 成为组件 |
@@ -67,7 +67,7 @@ SetupUI() ──Start()──> 创建 lv_image + 渲染任务
 | tile 缓冲 | `tileHeight = 10`，内部 SRAM 约 14 KB（逐像素访问，放内部 SRAM） |
 | binner / 解码网格 | PSRAM（`setLargeAllocator`） |
 | 帧缓冲 | 2 × 360×360×2 = 518 KB（PSRAM） |
-| 模型 STL | 103 KB，`EMBED_FILES` 直接 XIP 读 flash，不占 RAM |
+| 模型 STL | 76 KB，`EMBED_FILES` 直接 XIP 读 flash，不占 RAM |
 
 `Stop()` 会完整释放 Viewer、executor、两块帧缓冲，把内部 SRAM 还给
 TLS/MQTT——启动动画退出后设备恢复原有内存水位。
@@ -98,13 +98,13 @@ python "$env:IDF_PATH\tools\idf.py" -p COM17 monitor
 预期日志（`A3dStartup` 标签，以下为 ESP32-S3 实测）：
 
 ```
-I (639) A3dStartup: viewer ready 360x360, 991 verts 2066 tris (stl 2066 facets)
-I (699) A3dStartup: frame=0 56 ms (skin 0 bin 3 draw 52) lit=19902/129600
-I (699) A3dStartup: startup 3D animation started
-I (1589) A3dStartup: frame=10 61 ms (skin 0 bin 3 draw 58) lit=21687/129600
+I (629) A3dStartup: viewer ready 360x360, 734 verts 1552 tris (stl 1552 facets)
+I (689) A3dStartup: frame=0 45 ms (skin 0 bin 2 draw 42) lit=19849/129600
+I (689) A3dStartup: startup 3D animation started
+I (1419) A3dStartup: frame=10 54 ms (skin 0 bin 3 draw 51) lit=21261/129600
 ...
-I (6989) A3dStartup: startup 3D animation stopped, resources released
-I (6999) LcdDisplay: Clock mode on
+I (7729) A3dStartup: startup 3D animation stopped, resources released (FreeRTOS tasks 17 -> 16, render task exited)
+I (7749) LcdDisplay: Clock mode on
 ```
 
 `lit=` 是非背景像素数，用来区分“渲染了但没画出来”和“根本没渲染”。
@@ -112,9 +112,9 @@ I (6999) LcdDisplay: Clock mode on
 
 ## 已知限制
 
-* “华”字是 2066 面的立体雕刻模型（笔画为圆棒截面，991 顶点）；ESP32-S3
-  （FPU、双核）在 1.5x 相机距离下实测单帧 56–94 ms（skin 0 / bin 3–6 /
-  draw 52–87），约 **11–18 fps**，覆盖约 2.0–2.2 万像素（15–17% 屏幕）。
+* “华”字是 1552 面的立体雕刻低模（笔画为圆棒截面，734 顶点）；ESP32-S3
+  （FPU、双核）在 1.5x 相机距离下实测单帧 45–59 ms（skin 0 / bin 2–3 /
+  draw 42–56），约 **17–22 fps**，覆盖约 2.0–2.2 万像素（15–17% 屏幕）。
 * 启动动画只在启动阶段显示；进入 idle 立即切换为时钟屏，任何非
   `microchip_ai` 表情也会停止动画并恢复静态图标。
 * `components/a3d` 的 `a3d_board.h` 按目标芯片区分 `MAX_WORKERS` / `HAS_FPU`
