@@ -1,0 +1,10 @@
+# ESP-IDF Partition Table
+# Name,   Type, SubType, Offset,  Size, Flags
+# moji2-esp32s3 专用: assets 需容纳 字体+srmodels+21 个 GIF (~8.5MB),
+# 故 OTA 槽压缩到 3.5MB (app 实占 ~3.4MB), assets 前移到 0x720000
+nvs,      data, nvs,     0x9000,    0x4000,
+otadata,  data, ota,     0xd000,    0x2000,
+phy_init, data, phy,     0xf000,    0x1000,
+ota_0,    app,  ota_0,   0x20000,   0x380000,
+ota_1,    app,  ota_1,   ,          0x380000,
+assets,   data, spiffs,  0x720000,  0x8E0000
